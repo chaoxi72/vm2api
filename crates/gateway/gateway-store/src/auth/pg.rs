@@ -89,7 +89,8 @@ const LOAD_API_KEY_PG_BY_HASH_SQL: &str = r#"SELECT
     to_jsonb(k) ->> 'access_mode', to_jsonb(k) ->> 'platforms',
     to_regclass('api_key_pool_bindings') IS NOT NULL AS has_bindings,
     EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('scheduler_pools')
-            AND attname = 'jev_profile' AND NOT attisdropped) AS has_jev_profile
+            AND attname = 'jev_profile' AND NOT attisdropped) AS has_jev_profile,
+    to_jsonb(k) ->> 'tpm'
  FROM api_keys k
  LEFT JOIN users u ON u.id = k.user_id AND u.deleted_at IS NULL
  LEFT JOIN groups g ON g.id = COALESCE(k.group_id, 1) AND g.deleted_at IS NULL
@@ -145,7 +146,8 @@ const LOAD_API_KEY_PG_BY_ID_SQL: &str = r#"SELECT
     to_jsonb(k) ->> 'access_mode', to_jsonb(k) ->> 'platforms',
     to_regclass('api_key_pool_bindings') IS NOT NULL AS has_bindings,
     EXISTS (SELECT FROM pg_attribute WHERE attrelid = to_regclass('scheduler_pools')
-            AND attname = 'jev_profile' AND NOT attisdropped) AS has_jev_profile
+            AND attname = 'jev_profile' AND NOT attisdropped) AS has_jev_profile,
+    to_jsonb(k) ->> 'tpm'
  FROM api_keys k
  LEFT JOIN users u ON u.id = k.user_id AND u.deleted_at IS NULL
  LEFT JOIN groups g ON g.id = COALESCE(k.group_id, 1) AND g.deleted_at IS NULL
@@ -248,6 +250,10 @@ pub(super) async fn load_api_key_pg_with_client(
     let quota_requests: i64 = row.get(23);
     let quota_requests_used: i64 = row.get(24);
     let rpm: i32 = row.get(25);
+    let tpm: u32 = row
+        .get::<_, Option<String>>(50)
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
     let owner_role: Option<String> = row.get(27);
     let rate_multiplier: f64 = row.get(28);
     let key_owner_id: Option<String> = row
@@ -458,6 +464,7 @@ pub(super) async fn load_api_key_pg_with_client(
         "quota_requests": quota_requests,
         "quota_requests_used": quota_requests_used,
         "rpm": rpm,
+        "tpm": tpm,
         "owner_id": key_owner_id,
         "permission_tier": permission_tier,
         "pool_binding_mode": pool_binding_mode,
@@ -521,6 +528,7 @@ pub(super) async fn load_api_key_pg_with_client(
         quota_requests: quota_requests.max(0),
         quota_requests_used: quota_requests_used.max(0),
         rpm: rpm.max(0) as u32,
+        tpm,
         owner_max_concurrency,
         key_name,
         key_prefix,

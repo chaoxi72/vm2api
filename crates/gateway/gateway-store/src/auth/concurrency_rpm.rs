@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 const CONC_SLOT_PREFIX: &str = "conc:slot:";
 const CONC_ACTIVE_INDEX_KEY: &str = "conc:active:scopes";
 const RPM_KEY_PREFIX: &str = "rpm:";
+const TPM_KEY_PREFIX: &str = "tpm:";
 const WIN_SEC: u64 = 60;
 const MAX_LOCAL_RPM_ENTRIES: usize = 16_384;
 
@@ -320,6 +321,122 @@ impl GatewayAuthStore {
     fn rpm_key(&self, key_id: &str, bucket: u64) -> String {
         self.cache
             .redis_key(&format!("{RPM_KEY_PREFIX}key:{key_id}:{bucket}"))
+    }
+
+    fn tpm_key(&self, key_id: &str, bucket: u64) -> String {
+        self.cache
+            .redis_key(&format!("{TPM_KEY_PREFIX}key:{key_id}:{bucket}"))
+    }
+
+    /// Atomically reserve an estimated token amount in a fixed one-minute
+    /// bucket. The reservation happens before dispatch, so a busy queue cannot
+    /// consume the upstream account's TPM budget while waiting.
+    pub(super) async fn check_and_incr_tpm_impl(
+        &self,
+        key_id: &str,
+        limit: u64,
+        tokens: u64,
+        now_ms: u64,
+    ) -> Result<crate::models::TpmCheckResult, StoreError> {
+        if limit == 0 || key_id.is_empty() || tokens == 0 {
+            return Ok(crate::models::TpmCheckResult::allowed_unlimited(now_ms));
+        }
+        if let Some(mut conn) = self.cache.state_redis_connection() {
+            let mut bucket = now_ms / 1_000 / WIN_SEC;
+            const SCRIPT: &str = r#"
+local now = tonumber(redis.call('TIME')[1])
+local current_bucket = math.floor(now / 60)
+local expected = tonumber(ARGV[1])
+if current_bucket ~= expected and current_bucket ~= expected + 1 then
+  return {-1, 0, current_bucket}
+end
+local key = KEYS[1]
+if current_bucket ~= expected then key = KEYS[2] end
+local current = tonumber(redis.call('GET', key) or '0') or 0
+local next = current + tonumber(ARGV[2])
+if next > tonumber(ARGV[3]) then return {0, next, current_bucket} end
+redis.call('INCRBY', key, tonumber(ARGV[2]))
+redis.call('EXPIRE', key, 120)
+return {1, next, current_bucket}
+"#;
+            for attempt in 0..3 {
+                let res: Option<(i32, i64, u64)> = self
+                    .cache
+                    .state_redis_op(async {
+                        redis::cmd("EVAL")
+                            .arg(SCRIPT)
+                            .arg(2)
+                            .arg(self.tpm_key(key_id, bucket))
+                            .arg(self.tpm_key(key_id, bucket + 1))
+                            .arg(bucket)
+                            .arg(tokens)
+                            .arg(limit)
+                            .query_async(&mut conn)
+                            .await
+                    })
+                    .await;
+                let Some((status, raw_current, server_bucket)) = res else {
+                    break;
+                };
+                if status == -1 && attempt < 2 {
+                    bucket = server_bucket;
+                    continue;
+                }
+                if !matches!(status, 0 | 1) || !(bucket..=bucket + 1).contains(&server_bucket) {
+                    return Err(StoreError::Redis(
+                        "TPM window could not be confirmed".into(),
+                    ));
+                }
+                let reset_sec = (server_bucket + 1) * WIN_SEC;
+                let current = raw_current.max(0) as u64;
+                let allowed = status == 1;
+                return Ok(crate::models::TpmCheckResult {
+                    allowed,
+                    current,
+                    limit,
+                    // The script intentionally returns the server minute bucket
+                    // rather than a second-resolution timestamp. A one-minute
+                    // retry is safe and avoids trusting a skewed local clock.
+                    retry_after_sec: if allowed { 0 } else { WIN_SEC },
+                    reset_at_ms: reset_sec * 1_000,
+                });
+            }
+        }
+
+        // Redis fallback is process-local and uses the same fixed window. The
+        // map is shared by all cloned auth handles in this process.
+        let now_sec = now_ms / 1_000;
+        let bucket = now_sec / WIN_SEC;
+        let reset_sec = (bucket + 1) * WIN_SEC;
+        self.prune_local_rpm(now_ms);
+        let local_key = format!("tpm:key:{key_id}:{bucket}");
+        let expires_at_ms = (reset_sec + WIN_SEC) * 1_000;
+        let mut entry = self
+            .local_rpm
+            .entry(local_key)
+            .or_insert((0, expires_at_ms));
+        if entry.1 <= now_ms {
+            *entry = (0, expires_at_ms);
+        }
+        let current = entry.0 as u64;
+        let next = current.saturating_add(tokens);
+        if next > limit {
+            return Ok(crate::models::TpmCheckResult {
+                allowed: false,
+                current: next,
+                limit,
+                retry_after_sec: reset_sec.saturating_sub(now_sec).max(1),
+                reset_at_ms: reset_sec * 1_000,
+            });
+        }
+        entry.0 = next.min(u32::MAX as u64) as u32;
+        Ok(crate::models::TpmCheckResult {
+            allowed: true,
+            current: next,
+            limit,
+            retry_after_sec: 0,
+            reset_at_ms: reset_sec * 1_000,
+        })
     }
 
     // Reads stay read-only. Pipeline the likely GET with TIME, and discard

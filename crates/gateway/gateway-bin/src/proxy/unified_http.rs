@@ -1,8 +1,8 @@
 use super::auth_quota::authenticate_and_gate_quota_inner;
 use super::{
     GatewayDataPlane, GatewayHttpState, acquire_key_and_user_conc_or_429,
-    extract_api_key_token_with_uri, extract_client_ip, extract_device_id, proxy_http_streaming,
-    rollback_rpm_bounded, to_enabled_target_platforms,
+    current_time_ms, extract_api_key_token_with_uri, extract_client_ip, extract_device_id,
+    proxy_http_streaming, rollback_rpm_bounded, to_enabled_target_platforms,
 };
 use crate::decompress::{DecompressError, decompress_request_body_if_encoded};
 use crate::handover::InflightGuard;
@@ -53,6 +53,23 @@ pub(crate) fn localized_error_response(
         is_context_length_exceeded: false,
     };
     rendered_to_axum_response(write_error_as(proto, &canonical))
+}
+
+/// Conservative ingress estimate used for the product TPM gate. The exact
+/// provider usage is recorded after completion, while this estimate prevents a
+/// burst of large requests from bypassing the local cap before that accounting
+/// arrives. A caller-provided output cap is included when present.
+fn estimate_request_tokens(body: &Bytes) -> u64 {
+    let input = (body.len() as u64).saturating_add(3) / 4;
+    let output = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("max_output_tokens")
+                .or_else(|| v.get("max_tokens"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .unwrap_or(0);
+    input.saturating_add(output).max(1)
 }
 
 /// Context for one structured `warn!` per pre-commit failure in [`handle_unified_http_inner`].
@@ -649,6 +666,64 @@ async fn handle_unified_http_inner(
     };
 
     tracing::debug!(target: "gateway_dispatch::conc_end", request_id = %req_id);
+
+    // Reserve the request's conservative token estimate only after a local
+    // concurrency slot is owned. This keeps queued requests from consuming the
+    // TPM window while they are waiting for an execution slot.
+    if let Some(limit) = (api_key.effective_tpm() > 0).then(|| api_key.effective_tpm() as u64) {
+        let estimate = estimate_request_tokens(&plain_bytes);
+        match dp
+            .auth_store
+            .check_and_incr_tpm(api_key.id.as_str(), limit, estimate, current_time_ms())
+            .await
+        {
+            Ok(result) if result.allowed => {}
+            Ok(result) => {
+                drop(conc_permit);
+                if let Some(reservation) = rpm_reservation {
+                    rollback_rpm_bounded(
+                        dp,
+                        &state.handover,
+                        api_key.id.as_str(),
+                        reservation,
+                        req_deadline,
+                    )
+                    .await;
+                }
+                let mut resp = localized_error_response(
+                    proto,
+                    429,
+                    "api_key_tpm_limit",
+                    "API key token-per-minute limit exceeded. Retry later.",
+                );
+                if let Ok(value) = HeaderValue::from_str(&result.retry_after_sec.max(1).to_string()) {
+                    resp.headers_mut().insert(header::RETRY_AFTER, value);
+                }
+                return resp;
+            }
+            Err(err) => {
+                warn!(error = %err, key_id = %api_key.id, "TPM admission failed");
+                drop(conc_permit);
+                if let Some(reservation) = rpm_reservation {
+                    rollback_rpm_bounded(
+                        dp,
+                        &state.handover,
+                        api_key.id.as_str(),
+                        reservation,
+                        req_deadline,
+                    )
+                    .await;
+                }
+                return localized_error_response(
+                    proto,
+                    503,
+                    "tpm_limiter_unavailable",
+                    "Token limiter unavailable",
+                );
+            }
+        }
+    }
+
     // P0-12: `image-model-bridge` — when Chat Completions or Responses requests a known
     // `gpt-image-*` model on a non-API key, serve through the unified `/v1/images/*` pipeline
     // and render the result back in the caller's protocol (non-streaming JSON or SSE).

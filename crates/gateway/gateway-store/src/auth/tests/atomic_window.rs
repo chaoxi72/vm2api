@@ -2026,6 +2026,7 @@ async fn redis_slot_release_retries_after_disconnect_and_preserves_other_tokens(
         owner_id: Some("u".into()),
         rpm: 10,
         max_concurrency: Some(2),
+        tpm: 0,
         owner_max_concurrency: Some(1),
         ..Default::default()
     };
@@ -2090,6 +2091,7 @@ async fn ingress_timeout_charges_local_rpm_and_releases_both_slots() {
         owner_id: Some("u".into()),
         rpm: 10,
         max_concurrency: Some(1),
+        tpm: 0,
         owner_max_concurrency: Some(1),
         ..Default::default()
     };
@@ -2159,6 +2161,7 @@ async fn ingress_lease_renews_live_pairs_but_never_restores_expired_or_replaced_
         owner_id: Some(id.into()),
         rpm: 100,
         max_concurrency: Some(1),
+        tpm: 0,
         owner_max_concurrency: Some(1),
         ..Default::default()
     };
@@ -2282,6 +2285,7 @@ async fn ingress_single_scope_uses_only_the_configured_limit() {
             owner_id: Some("u".into()),
             rpm: 3,
             max_concurrency: key_only.then_some(1),
+            tpm: 0,
             owner_max_concurrency: (!key_only).then_some(1),
             ..Default::default()
         };
@@ -2331,6 +2335,7 @@ async fn ingress_adjacent_minute_charges_and_refunds_only_the_server_bucket() {
         owner_id: Some("u".into()),
         rpm: 1,
         max_concurrency: Some(2),
+        tpm: 0,
         owner_max_concurrency: Some(2),
         ..Default::default()
     };
@@ -2387,6 +2392,7 @@ async fn ingress_pair_has_one_winner_no_half_slot_and_exact_rpm_rollback() {
         owner_id: Some("u".into()),
         rpm: 100,
         max_concurrency: Some(1),
+        tpm: 0,
         owner_max_concurrency: Some(1),
         ..Default::default()
     };

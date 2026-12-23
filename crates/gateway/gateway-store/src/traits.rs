@@ -3,7 +3,7 @@ use crate::models::{
     ApiEndpointRecord, ApiKeyAuthRecord, BanRecord, BillingDelta, ConcurrencyPermit, DrainStats,
     InflightMeta, KeyRecentCursor, KeyRecentRequestsPage, KeyUsagePeriodBucket, KeyUsagePeriodSpec,
     RefusalPolicySnapshot, RequestAttemptRow, RequestDebugRow, RiskDynamicRuleRecord,
-    RiskPrincipal, RoutingSnapshot, RpmCheckResult, RpmReservation, ToolContinuationRecord,
+    RiskPrincipal, RoutingSnapshot, RpmCheckResult, RpmReservation, TpmCheckResult, ToolContinuationRecord,
     UpsertDynamicRuleInput, UsageLogRow, ViolationEvent, VmRuntimeRecord,
 };
 use async_trait::async_trait;
@@ -145,6 +145,27 @@ pub trait AuthStore: Send + Sync {
             retry_after_sec: 0,
             reset_at_ms: reset_sec * 1_000,
             reservation: None,
+        })
+    }
+
+    /// Reserve an estimated token amount in the key's one-minute TPM bucket.
+    async fn check_and_incr_tpm(
+        &self,
+        _key_id: &str,
+        limit: u64,
+        _tokens: u64,
+        now_ms: u64,
+    ) -> Result<TpmCheckResult, StoreError> {
+        Ok(if limit == 0 {
+            TpmCheckResult::allowed_unlimited(now_ms)
+        } else {
+            TpmCheckResult {
+                allowed: false,
+                limit,
+                retry_after_sec: 60,
+                reset_at_ms: now_ms.saturating_add(60_000),
+                ..TpmCheckResult::default()
+            }
         })
     }
 

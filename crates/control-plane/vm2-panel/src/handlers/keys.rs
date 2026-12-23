@@ -319,6 +319,7 @@ fn public_key_view(rec: &Value, reveal: bool, data: &PanelData) -> Map<String, V
         o.insert(k.into(), or_default(rec, k, json!(0)));
     }
     o.insert("rpm".into(), or_default(rec, "rpm", Value::Null));
+    o.insert("tpm".into(), or_default(rec, "tpm", Value::Null));
     for k in ["expires_at", "created_at", "updated_at", "last_used_at"] {
         o.insert(k.into(), or_default(rec, k, Value::Null));
     }
@@ -657,6 +658,10 @@ fn key_failure(e: KeyError, default_code: Option<&str>) -> Response {
 }
 
 fn store_err(e: vm2_store::StoreError) -> KeyError {
+    if e.constraint() == Some("one_active_api_key_per_user") {
+        return KeyError::new("user_active_key_exists", "该用户已有一个启用中的 API key")
+            .with_status(409);
+    }
     if e.is_unique_violation() {
         return KeyError::new("key_exists", "密钥已存在").with_status(409);
     }
@@ -1422,6 +1427,7 @@ fn build_record(
         "user_id": or_default(input, "user_id", Value::Null),
         "group_id": or_default(input, "group_id", json!(1)),
         "rpm": clamp_int(get(input, "rpm"), 0.0, 1e6, json!(0)),
+        "tpm": clamp_int(get(input, "tpm"), 0.0, 1e9, json!(0)),
         "expires_at": expires_at,
         "created_at": now,
         "updated_at": now,
@@ -1498,7 +1504,7 @@ fn coerce_record(v: &Value) -> Result<ApiKeyRecord, KeyError> {
                 o.insert("group_id".into(), json!(n));
             }
         }
-        for k in ["max_concurrency", "rpm"] {
+        for k in ["max_concurrency", "rpm", "tpm"] {
             if let Some(Value::Number(n)) = o.get(k).cloned() {
                 if let Some(f) = n.as_f64() {
                     o.insert(k.into(), json!(f as i64));
@@ -1775,6 +1781,9 @@ async fn create_inner(
     if let Some(v) = rpm {
         create_in.insert("rpm".into(), v);
     }
+    if let Some(v) = get(body, "tpm") {
+        create_in.insert("tpm".into(), v.clone());
+    }
     let expires = if truthy(get(body, "expires_at")) {
         get(body, "expires_at").cloned()
     } else if truthy(get(body, "expires_in_days")) {
@@ -1907,6 +1916,10 @@ async fn apply_update(
     if !is_nullish(p("rpm")) {
         let fb = cur(&rec, "rpm");
         set(&mut rec, "rpm", clamp_int(p("rpm"), 0.0, 1e6, fb));
+    }
+    if !is_nullish(p("tpm")) {
+        let fb = cur(&rec, "tpm");
+        set(&mut rec, "tpm", clamp_int(p("tpm"), 0.0, 1e9, fb));
     }
     match p("expires_at") {
         Some(Value::Null) => set(&mut rec, "expires_at", Value::Null),

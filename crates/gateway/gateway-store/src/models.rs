@@ -135,6 +135,9 @@ pub struct ApiKeyAuthRecord {
     pub quota_requests_used: i64,
     #[serde(default)]
     pub rpm: u32,
+    /// Product-level tokens-per-minute cap. Zero means unlimited.
+    #[serde(default)]
+    pub tpm: u32,
     #[serde(default)]
     pub owner_max_concurrency: Option<u32>,
     #[serde(default)]
@@ -462,6 +465,15 @@ impl ApiKeyAuthRecord {
         }
     }
 
+    pub fn effective_tpm(&self) -> u32 {
+        if self.tpm > 0 {
+            return self.tpm;
+        }
+        self.policy_i64("tpm")
+            .map(|v| v.clamp(0, u32::MAX as i64) as u32)
+            .unwrap_or(0)
+    }
+
     /// Owner user concurrency cap (`users.concurrency`, 0/None = unlimited; admin/master = None).
     pub fn effective_owner_max_concurrency(&self) -> u32 {
         if self.id.as_str() == "__master__"
@@ -684,6 +696,24 @@ pub struct RpmCheckResult {
     pub reset_at_ms: u64,
     #[serde(default)]
     pub reservation: Option<RpmReservation>,
+}
+
+/// Result of reserving an estimated token amount in the product TPM bucket.
+/// `limit = 0` means unlimited. TPM reservations are separate from RPM because
+/// one request may consume many tokens.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TpmCheckResult {
+    pub allowed: bool,
+    pub current: u64,
+    pub limit: u64,
+    pub retry_after_sec: u64,
+    pub reset_at_ms: u64,
+}
+
+impl TpmCheckResult {
+    pub fn allowed_unlimited(now_ms: u64) -> Self {
+        Self { allowed: true, reset_at_ms: now_ms, ..Self::default() }
+    }
 }
 
 impl RpmCheckResult {

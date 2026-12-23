@@ -12,7 +12,7 @@ use crate::error::StoreError;
 use crate::models::RpmChargeBackend;
 use crate::models::{
     ApiKeyAuthRecord, BillingDelta, ConcurrencyPermit, KeyRecentCursor, KeyRecentRequestsPage,
-    KeyUsagePeriodBucket, KeyUsagePeriodSpec, RpmCheckResult, RpmReservation,
+    KeyUsagePeriodBucket, KeyUsagePeriodSpec, RpmCheckResult, RpmReservation, TpmCheckResult,
 };
 use crate::traits::AuthStore;
 use async_trait::async_trait;
@@ -905,6 +905,16 @@ impl AuthStore for GatewayAuthStore {
         now_ms: u64,
     ) -> Result<RpmCheckResult, StoreError> {
         self.check_rpm_peek_impl(key_id, limit, now_ms).await
+    }
+
+    async fn check_and_incr_tpm(
+        &self,
+        key_id: &str,
+        limit: u64,
+        tokens: u64,
+        now_ms: u64,
+    ) -> Result<TpmCheckResult, StoreError> {
+        self.check_and_incr_tpm_impl(key_id, limit, tokens, now_ms).await
     }
 
     async fn rollback_rpm(&self, key_id: &str, reset_at_ms: u64) {
