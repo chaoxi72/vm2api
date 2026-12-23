@@ -18,6 +18,7 @@ use vm2_store::repos::admission_tickets::{AdmissionTicket, CreateAdmissionTicket
 const PREFIX: &str = "/v1/admission/tickets";
 const DEFAULT_TTL_MS: i64 = 10 * 60 * 1_000;
 const MAX_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
+const MAX_BODY_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct SubmitBody {
@@ -96,6 +97,13 @@ async fn read_json(body: Body) -> Result<Value, Response> {
             )
         })?
         .to_bytes();
+    if bytes.len() > MAX_BODY_BYTES {
+        return Err(error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "body_too_large",
+            "Admission ticket payload is too large",
+        ));
+    }
     if bytes.is_empty() {
         return Ok(json!({}));
     }
