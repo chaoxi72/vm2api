@@ -387,6 +387,11 @@ pub struct ControlPlaneRuntime {
 }
 
 impl ControlPlaneRuntime {
+    /// Clone the shared vm2 store for lightweight gateway-side APIs.
+    pub fn vm2_store(&self) -> Vm2Store {
+        self.vm2_store.clone()
+    }
+
     /// Assemble and start the in-process Rust control plane sharing `wired.store` (single PG
     /// pool), `engine` (single `SchedulerEngine`), `wired.price_catalog`, `wired.spec_registry`,
     /// `wired.vm2_risk_engine()`, and `handover` (single blue-green Leader coordinator).

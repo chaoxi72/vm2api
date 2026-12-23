@@ -11,7 +11,9 @@ use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use gateway_ir::WireProtocol;
 use gateway_risk::PreDispatchGate;
-use gateway_store::{AuthStore, FleetSnapshotStore, LogSink, SidebandObservabilitySink};
+use gateway_store::{
+    ApiKeyAuthRecord, AuthStore, FleetSnapshotStore, LogSink, SidebandObservabilitySink,
+};
 use gateway_upstream::{
     AgentSessionClient, ClusterDirectDialer, EnabledTargetPlatforms, FailoverRunner,
     InboundEndpointKind, PriceCatalog,
@@ -25,6 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+mod admission;
 mod agent_sessions;
 mod agent_sessions_billing;
 mod auth_quota;
@@ -437,6 +440,29 @@ async fn handle_gateway_request(
 
     if let Some(key) = image_key {
         return image_key::dispatch(&state, req, key, operation).await;
+    }
+    // Long waits use a durable admission ticket instead of holding an inference HTTP request
+    // open. This route is deliberately placed after authentication so an unbound key cannot
+    // submit or inspect another user's queue item.
+    if path == "/v1/admission/tickets"
+        || path.starts_with("/v1/admission/tickets/")
+        || path == "/v1/admission/queue/depth"
+    {
+        if let Some(cp) = state.control_plane.as_ref() {
+            let key = req.extensions().get::<ApiKeyAuthRecord>().cloned();
+            return admission::handle(cp.vm2_store(), req, key).await;
+        }
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": {
+                    "type": "server_error",
+                    "code": "admission_unavailable",
+                    "message": "Admission queue is not available on this gateway"
+                }
+            })),
+        )
+            .into_response();
     }
     // 3c. Native Leader `GET /health`, `GET /` (when `other` is rust-owned), & `GET /v1/meta`
     //     (`src/server.mjs:2870-2911`)
