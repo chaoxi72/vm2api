@@ -1,3 +1,4 @@
+pub mod admission;
 pub mod agent_sessions;
 pub mod anthropic_rate_limits;
 pub mod api_direct;
@@ -24,6 +25,7 @@ pub mod quota_headers;
 pub mod routing_gates;
 pub mod unified;
 
+pub use admission::*;
 pub use agent_sessions::*;
 pub use api_direct::*;
 pub use cluster_direct::*;

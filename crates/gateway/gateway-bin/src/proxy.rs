@@ -38,6 +38,8 @@ mod unified_http;
 mod ws_codec;
 mod ws_session;
 
+pub(crate) use admission::PostgresInferenceAdmission;
+
 use agent_sessions::handle_agent_sessions_http;
 pub use auth_quota::{GatewayRateLimiter, resolve_origin_pool_id};
 pub(crate) use auth_quota::{

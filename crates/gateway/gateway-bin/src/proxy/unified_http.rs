@@ -957,6 +957,16 @@ fn unified_error_canonical(
             },
             None,
         ),
+        GatewayError::Admission(message) => (
+            CanonicalStreamError {
+                code: CompactString::const_new("admission_unavailable"),
+                message,
+                status: 503,
+                retryable: true,
+                is_context_length_exceeded: false,
+            },
+            Some(1),
+        ),
         e => {
             warn!(error = %e, "unified dataplane execution error");
             (

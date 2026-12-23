@@ -9,7 +9,9 @@ use axum::extract::Request;
 use axum::response::{IntoResponse, Response};
 use axum::{Json, http::StatusCode};
 use gateway_store::ApiKeyAuthRecord;
+use gateway_upstream::{AdmissionTicketHandle, InferenceAdmission};
 use http_body_util::BodyExt;
+use scheduler_proto::SelectedNodeInfo;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use vm2_store::Store;
@@ -19,6 +21,7 @@ const PREFIX: &str = "/v1/admission/tickets";
 const DEFAULT_TTL_MS: i64 = 10 * 60 * 1_000;
 const MAX_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_BODY_BYTES: usize = 256 * 1024;
+const INFERENCE_TICKET_TTL_MS: i64 = 15 * 60 * 1_000;
 
 #[derive(Debug, Deserialize)]
 struct SubmitBody {
@@ -120,6 +123,149 @@ fn ticket_id(path: &str) -> Option<&str> {
     let rest = path.strip_prefix(PREFIX)?.strip_prefix('/')?;
     let id = rest.split('/').next().unwrap_or("");
     (!id.is_empty() && id != "events").then_some(id)
+}
+
+/// PostgreSQL-backed lifecycle used by normal Codex inference turns. The public ticket endpoints
+/// and the automatic path share the same repository and state transitions, so a client can inspect
+/// the ticket while the scheduler is waiting without creating a second queue item.
+#[derive(Clone)]
+pub(crate) struct PostgresInferenceAdmission {
+    store: Store,
+}
+
+impl PostgresInferenceAdmission {
+    pub(crate) fn new(store: Store) -> Self {
+        Self { store }
+    }
+}
+
+fn is_codex_inference(ctx: &gateway_upstream::UnifiedRequestContext) -> bool {
+    matches!(
+        ctx.endpoint_kind,
+        gateway_upstream::InboundEndpointKind::OpenAiResponsesHttp
+            | gateway_upstream::InboundEndpointKind::OpenAiResponsesWs
+    )
+}
+
+fn string_field(body: &Value, name: &str) -> Option<String> {
+    body.get(name)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+#[async_trait::async_trait]
+impl InferenceAdmission for PostgresInferenceAdmission {
+    async fn submit(
+        &self,
+        ctx: &gateway_upstream::UnifiedRequestContext,
+        estimated_tokens: u64,
+    ) -> Result<Option<AdmissionTicketHandle>, String> {
+        if !is_codex_inference(ctx) {
+            return Ok(None);
+        }
+        let Some(user_id) = ctx
+            .api_key
+            .owner_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return Ok(None);
+        };
+        if ctx.api_key.id.is_empty()
+            || ctx.api_key.id == "__master__"
+            || ctx.api_key.id.starts_with("__panel:")
+        {
+            return Ok(None);
+        }
+
+        let body = serde_json::from_slice::<Value>(&ctx.raw_body).unwrap_or_else(|_| json!({}));
+        let session_id = ctx
+            .headers
+            .get("x-session-id")
+            .or_else(|| ctx.headers.get("session-id"))
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| string_field(&body, "conversation_id"))
+            .or_else(|| string_field(&body, "session_id"));
+        let model = string_field(&body, "model");
+        let payload = Some(json!({
+            "model": model,
+            "protocol": ctx.endpoint_kind.log_protocol(),
+            "request_id": ctx.request_id,
+        }));
+        let now = self.store.now_ms();
+        let ticket = self
+            .store
+            .admission_tickets()
+            .create(&CreateAdmissionTicket {
+                user_id: user_id.to_owned(),
+                api_key_id: ctx.api_key.id.to_string(),
+                task_id: ctx.request_id.to_string(),
+                session_id,
+                pool_id: None,
+                priority: 0,
+                estimated_tokens: estimated_tokens.min(i64::MAX as u64) as i64,
+                payload,
+                expires_at_ms: now.saturating_add(INFERENCE_TICKET_TTL_MS),
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Some(AdmissionTicketHandle {
+            id: ticket.id.into(),
+            user_id: user_id.into(),
+        }))
+    }
+
+    async fn admit_and_claim(
+        &self,
+        ticket: &AdmissionTicketHandle,
+        selected: &SelectedNodeInfo,
+        lease_id: &scheduler_proto::LeaseId,
+        lease_ttl_ms: u64,
+    ) -> Result<(), String> {
+        let account_id = if selected.codex_grant.account_key.is_empty() {
+            selected.node_id.to_string()
+        } else {
+            selected.codex_grant.account_key.to_string()
+        };
+        let lease_expires_at_ms = self
+            .store
+            .now_ms()
+            .saturating_add(lease_ttl_ms.max(1_000).min(i64::MAX as u64) as i64);
+        let repo = self.store.admission_tickets();
+        let admitted = repo
+            .admit(
+                ticket.id.as_str(),
+                &account_id,
+                lease_id.as_str(),
+                lease_expires_at_ms,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "admission ticket is no longer pending".to_owned())?;
+        repo.claim(
+            admitted.id.as_str(),
+            ticket.user_id.as_str(),
+            Some(lease_id.as_str()),
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "admission ticket lease could not be claimed".to_owned())?;
+        Ok(())
+    }
+
+    async fn cancel(&self, ticket: &AdmissionTicketHandle) {
+        let _ = self
+            .store
+            .admission_tickets()
+            .cancel(ticket.id.as_str(), ticket.user_id.as_str())
+            .await;
+    }
 }
 
 /// Handle `/v1/admission/tickets` after gateway authentication has populated the key extension.

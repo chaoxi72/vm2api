@@ -81,8 +81,7 @@ pub fn persist_routing(path: &Path, doc: &Value) -> std::io::Result<bool> {
 }
 
 /// Node `writeAtomicText` (vm/vm-file.mjs:283): `.<base>.<pid>.<8 hex>.tmp` next to the target, rename, chmod.
-pub fn atomic_write(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> {
-    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+pub fn atomic_write(path: &Path, data: &[u8], _mode: u32) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     let base = path
         .file_name()
@@ -94,11 +93,14 @@ pub fn atomic_write(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> 
         rand_u32()
     ));
     let result = (|| {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(mode)
-            .open(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(_mode);
+        }
+        let mut f = options.open(&tmp)?;
         f.write_all(data)?;
         f.sync_all()?;
         drop(f);
@@ -108,7 +110,11 @@ pub fn atomic_write(path: &Path, data: &[u8], mode: u32) -> std::io::Result<()> 
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(_mode));
+    }
     Ok(())
 }
 

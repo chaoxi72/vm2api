@@ -358,6 +358,7 @@ pub struct FailoverRunner {
     codex_per_slot_refresh_hook: Option<CodexPerSlotRefreshHook>,
     codex_degraded_passive_hook: Option<crate::codex_degraded::CodexDegradedPassiveHook>,
     prompt_translator: Option<Arc<dyn crate::prompt_translation::PromptTranslator>>,
+    inference_admission: Option<Arc<dyn crate::admission::InferenceAdmission>>,
     config: FailoverConfig,
 }
 
@@ -446,6 +447,7 @@ impl FailoverRunner {
             codex_per_slot_refresh_hook: None,
             codex_degraded_passive_hook: None,
             prompt_translator: None,
+            inference_admission: None,
             config,
         }
     }
@@ -482,6 +484,20 @@ impl FailoverRunner {
     pub fn with_codex_runtime_persist_hook(mut self, hook: CodexRuntimePersistHook) -> Self {
         self.codex_runtime_persist_hook = Some(hook);
         self
+    }
+
+    /// Attach the optional durable front-door admission lifecycle. The default remains disabled
+    /// for unit-test runners and deployments without the PostgreSQL control-plane store.
+    pub fn with_inference_admission(
+        mut self,
+        hook: Arc<dyn crate::admission::InferenceAdmission>,
+    ) -> Self {
+        self.inference_admission = Some(hook);
+        self
+    }
+
+    pub fn inference_admission(&self) -> Option<&Arc<dyn crate::admission::InferenceAdmission>> {
+        self.inference_admission.as_ref()
     }
 
     pub fn with_anthropic_quota_persist_hook(mut self, hook: AnthropicQuotaPersistHook) -> Self {

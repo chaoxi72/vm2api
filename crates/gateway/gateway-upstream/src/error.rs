@@ -27,6 +27,8 @@ pub enum GatewayError {
     UpstreamTimeout(String),
     #[error("not implemented: {0}")]
     NotImplemented(&'static str),
+    #[error("admission error: {0}")]
+    Admission(String),
 }
 
 impl GatewayError {
@@ -40,6 +42,7 @@ impl GatewayError {
             Self::Upstream(_) => 502,
             Self::UpstreamTimeout(_) => 504,
             Self::NotImplemented(_) => 501,
+            Self::Admission(_) => 503,
         }
     }
 

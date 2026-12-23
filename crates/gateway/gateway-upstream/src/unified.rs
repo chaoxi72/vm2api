@@ -506,6 +506,17 @@ impl FailoverRunner {
         quota_hint_clear: bool,
     ) -> Result<UnifiedExecutionOutcome, GatewayError> {
         let ingress = ingress.into();
+        let admission_hook = self.inference_admission.clone();
+        let admission_ticket = if let Some(hook) = admission_hook.as_ref() {
+            hook.submit(
+                &ingress.context().clone(),
+                crate::admission::estimate_tokens(&ingress.context().raw_body),
+            )
+            .await
+            .map_err(GatewayError::Admission)?
+        } else {
+            None
+        };
         let started_at = Instant::now();
         let mut cancel_guard = ClientCancelDropGuard::new(
             Arc::clone(self.engine()),
@@ -530,10 +541,17 @@ impl FailoverRunner {
             pre_commit_keepalive,
             ws_replay,
             quota_hint_clear,
+            admission_hook.clone(),
+            admission_ticket.clone(),
             cancel_guard.state_mut(),
         ))
         .await;
         cancel_guard.disarm();
+        if let (Some(hook), Some(ticket)) = (admission_hook, admission_ticket) {
+            // `cancel` is conditional on pending/admitted state, so calling it after a claimed
+            // request is harmless and closes the ticket on every pre-claim early return.
+            hook.cancel(&ticket).await;
+        }
         res
     }
 
@@ -548,6 +566,8 @@ impl FailoverRunner {
         pre_commit_keepalive: Option<Arc<std::sync::atomic::AtomicBool>>,
         ws_replay: Option<ResponseMetadata>,
         quota_hint_clear: bool,
+        admission_hook: Option<Arc<dyn crate::admission::InferenceAdmission>>,
+        admission_ticket: Option<crate::admission::AdmissionTicketHandle>,
         cancel_state: &mut ClientCancelDropState,
     ) -> Result<UnifiedExecutionOutcome, GatewayError> {
         let inbound_proto = ingress.context().endpoint_kind.wire_protocol();
@@ -1107,6 +1127,18 @@ impl FailoverRunner {
                             acq.lease_id.clone(),
                             acq.selected_node.node_key.clone(),
                         );
+                        if let (Some(hook), Some(ticket)) =
+                            (admission_hook.as_ref(), admission_ticket.as_ref())
+                        {
+                            hook.admit_and_claim(
+                                ticket,
+                                &acq.selected_node,
+                                &acq.lease_id,
+                                acq.lease_ttl_ms,
+                            )
+                            .await
+                            .map_err(GatewayError::Admission)?;
+                        }
                         active_lease = Some((guard, acq.clone()));
                         (acq, allowed_keys)
                     }
