@@ -13,6 +13,11 @@
     "fable_max_per_account": 4,
     "default_max_rpm": 0
   },
+  "admission": {
+    "queue_max": 10000,
+    "ticket_ttl_ms": 1800000,
+    "poll_ms": 250
+  },
   "quota": {
     "safety_ratio": 0.85,
     "weekly_safety_ratio": 0.8,

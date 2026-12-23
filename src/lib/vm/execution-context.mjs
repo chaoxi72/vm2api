@@ -25,6 +25,7 @@ export const GATEWAY_CAPABILITIES = {
   forward_default: 'relay',
   stream_delivery_default: 'realtime',
   stream_delivery_optional: 'verified',
+  admission_queue: true,
 }
 
 export function vmJsonPath(projectRoot, vmId) {

@@ -334,6 +334,7 @@ import { materializeRemoteImageSources, validateImageDimensions } from './images
 import { applyMinMaxTokens } from './min-max-tokens.mjs'
 import { detectWarmupIntercept, formatWarmupSse, warmupMockMessage } from './warmup-intercept.mjs'
 import { queueAllowedByHeaders } from './queue-hint.mjs'
+import { fairUserIdForKey } from '../admission/fair-identity.mjs'
 import {
   SchedulerApiError,
   SchedulerUnavailableError,
@@ -513,8 +514,12 @@ export function createHandleProtocol(deps) {
   const writeSSEHeaders = (...args) => deps.writeSSEHeaders(...args)
   const readBody = (...args) => deps.readBody(...args)
   const requireAuth = (...args) => deps.requireAuth(...args)
-  const authenticateRequest = async (req, res) =>
-    typeof deps.requireAuthAsync === 'function' ? await deps.requireAuthAsync(req, res) : requireAuth(req, res)
+  const authenticateRequest = async (req, res, opts = {}) =>
+    typeof deps.requireAuthAsync === 'function'
+      ? Object.keys(opts || {}).length
+        ? await deps.requireAuthAsync(req, res, opts)
+        : await deps.requireAuthAsync(req, res)
+      : requireAuth(req, res, opts)
   const acquireManagedKey = async (managedKey) =>
     typeof apiKeyStore?.acquireAsync === 'function'
       ? await apiKeyStore.acquireAsync(managedKey)
@@ -729,10 +734,70 @@ export function createHandleProtocol(deps) {
   }
 
   /** Codex handlers take the same managed-key acquire / release / spend as the Claude paths. */
-  async function runWithCodexKey(req, res, logBag, run) {
+  async function runWithCodexKey(req, res, logBag, run, { reserved = false, externalRelease = null } = {}) {
     const managedKey = req.apiKeyRecord || null
     if (!managedKey) return run()
-    const gate = await acquireManagedKey(managedKey)
+
+    // The fair queue sits before the key/user slot. A request waiting here
+    // consumes no RPM or concurrency slot. The reservation is released only
+    // after the Codex turn has completed, while Rust still owns account/session
+    // affinity and account-level capacity.
+    const admissionQueue = deps.admissionQueue
+    if (!reserved && admissionQueue) {
+      const externalTicketId = req.headers?.['x-vm2api-admission-ticket']
+      const externalClaimToken = req.headers?.['x-admission-claim-token']
+      if (externalTicketId && externalClaimToken) {
+        const held = await admissionQueue.takeExternal(
+          String(externalTicketId),
+          fairUserIdForKey(managedKey),
+          String(externalClaimToken),
+        )
+        if (held) {
+          return runWithCodexKey(req, res, logBag, run, { reserved: true, externalRelease: held.release })
+        }
+      }
+    }
+    if (!reserved && admissionQueue && queueAllowedByHeaders(req.headers)) {
+      const abort = bindClientAbort(req, res)
+      try {
+        return await admissionQueue.run({
+          user_id: fairUserIdForKey(managedKey),
+          api_key_id: managedKey.id || null,
+          request_id: logBag?.request_id || req?._kinRequestId || null,
+          task_id: req.headers?.['x-codex-task-id'] || req.headers?.['x-task-id'] || null,
+          turn_id: req.headers?.['x-codex-turn-id'] || req.headers?.['x-turn-id'] || null,
+          session_id: logBag?.session_id || req.headers?.['session-id'] || req.headers?.['x-session-id'] || null,
+          model: logBag?.model || null,
+          model_family: 'openai',
+          signal: abort.signal,
+          onTicket: (ticket) => {
+            req._admissionTicketId = ticket?.ticket_id || null
+            if (ticket?.ticket_id) {
+              res.setHeader?.('x-vm2api-admission-ticket', ticket.ticket_id)
+              if (ticket.position != null) res.setHeader?.('x-vm2api-admission-position', String(ticket.position))
+            }
+          },
+          reserve: async () => {
+            const gate = await acquireManagedKey(managedKey)
+            if (!gate.ok) return gate
+            return { ok: true, release: () => apiKeyStore.release(managedKey) }
+          },
+          run: () => runWithCodexKey(req, res, logBag, run, { reserved: true }),
+        })
+      } catch (err) {
+        if (abort.signal.aborted || res.destroyed || res.closed) return
+        const gate = err?.gate
+        if (gate) {
+          stats.errors++
+          return respondKeyGateError(res, gate, logBag)
+        }
+        throw err
+      } finally {
+        abort.settle()
+      }
+    }
+
+    const gate = reserved ? { ok: true } : await acquireManagedKey(managedKey)
     if (!gate.ok) {
       stats.errors++
       return respondKeyGateError(res, gate, logBag)
@@ -740,9 +805,15 @@ export function createHandleProtocol(deps) {
     try {
       return await run()
     } finally {
-      try {
-        apiKeyStore.release(managedKey)
-      } catch {}
+      if (externalRelease) {
+        try {
+          await externalRelease(logBag?.error_code ? 'failed' : 'completed', logBag?.error_code, logBag?.error_message)
+        } catch {}
+      } else if (!reserved) {
+        try {
+          apiKeyStore.release(managedKey)
+        } catch {}
+      }
       billCodexKey(managedKey, logBag, req)
     }
   }
@@ -1557,7 +1628,10 @@ export function createHandleProtocol(deps) {
       },
       { requestLog, logCtx },
     )
-    if (!(await authenticateRequest(req, res))) {
+    const openAiKeySlotPath = /\/(?:chat\/completions|completions|responses|messages|images\/(?:generations|edits))$/.test(
+      String(pathName || '').split('?')[0],
+    )
+    if (!(await authenticateRequest(req, res, openAiKeySlotPath ? { keyGate: false } : undefined))) {
       logBag.error_code = req.authError?.code || ErrorCode.INVALID_API_KEY
       logBag.error_message = req.authError?.message || 'Invalid credentials'
       logBag.api_key_presented = presentedApiKeyForLog(req.presentedApiKey)

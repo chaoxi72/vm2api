@@ -3862,6 +3862,7 @@ export function createPanelHandler(ctx) {
             rate_limit_1d: body?.rate_limit_1d,
             rate_limit_7d: body?.rate_limit_7d,
             rpm: body?.rpm ?? body?.rate_limit_rpm,
+            tpm: body?.tpm,
             expires_at:
               body?.expires_at ||
               (body?.expires_in_days
@@ -3898,7 +3899,11 @@ export function createPanelHandler(ctx) {
             note: 'plaintext stays recoverable via POST /api/panel/api-keys/:id/reveal',
           })
         } catch (e) {
-          const status = Number.isInteger(e.status) ? e.status : vmPoolHttpStatus(e.code)
+          const status = Number.isInteger(e.status)
+            ? e.status
+            : e.code === 'user_active_key_exists'
+              ? 409
+              : vmPoolHttpStatus(e.code)
           return json(res, status, {
             ok: false,
             error: { message: String(e.message || e), code: e.code || 'create_failed' },
@@ -4114,7 +4119,11 @@ export function createPanelHandler(ctx) {
           )
           return json(res, 200, { ok: true, item })
         } catch (e) {
-          const status = Number.isInteger(e.status) ? e.status : vmPoolHttpStatus(e.code)
+          const status = Number.isInteger(e.status)
+            ? e.status
+            : e.code === 'user_active_key_exists'
+              ? 409
+              : vmPoolHttpStatus(e.code)
           return json(res, status, {
             ok: false,
             error: { message: String(e.message || e), code: e.code },

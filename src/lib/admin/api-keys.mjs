@@ -6,7 +6,7 @@
  *
  * Master env key KIN_API_KEY is separate and unlimited.
  * Managed keys live in the `api_keys` table (see lib/db/).
- * Transient state (inflight concurrency, RPM buckets) stays in memory.
+ * Transient state (inflight concurrency, RPM and TPM buckets) stays in memory.
  *
  * Auth always goes through `key_hash` (HMAC). `key_secret` is a separate
  * at-rest copy of the plaintext — encrypted with KIN_DB_SECRET when set — so
@@ -125,6 +125,18 @@ export function maskApiKey(key) {
 }
 
 /**
+ * Canonical identity used by the gateway fairness queue. New keys should be
+ * bound to a panel user. A legacy unbound key receives its own namespace so
+ * two unrelated legacy keys never share a fairness lane accidentally.
+ */
+export function fairUserIdForKey(rec) {
+  const userId = String(rec?.user_id || '').trim()
+  if (userId) return userId
+  const keyId = String(rec?.id || '').trim()
+  return keyId ? `legacy:${keyId}` : 'anonymous'
+}
+
+/**
  * Recoverable plaintext for a stored record, or null when only the hash is
  * left (keys created before `key_secret` existed).
  */
@@ -188,6 +200,7 @@ export function publicKeyView(rec, { reveal = false } = {}) {
     requests: rec.requests || 0,
     tokens_in: rec.tokens_in || 0,
     tokens_out: rec.tokens_out || 0,
+    tpm: rec.tpm ?? 0,
     category: rec.category === 'api' ? 'api' : rec.category === 'all' ? 'all' : 'oauth',
     api_endpoint_id: rec.category === 'api' || rec.category === 'all' ? (rec.api_endpoint_id ?? null) : null,
     permission_tier: keyTierPolicyFromRecord(rec).permission_tier,
@@ -271,6 +284,7 @@ export class ApiKeyStore {
     this.inflightOwner = new Map() // keyId → userId
     this._redisSlots = new Map() // keyId → Array<{ reqToken, userId, hasKeySlot, hasUserSlot }>
     this.rpmBuckets = new Map() // id → number[] timestamps ms
+    this.tpmBuckets = new Map() // id → Array<{ at, tokens }> per rolling minute
     this.users = new UsersRepo(this.db, repoOpts)
     // A sibling Rust writer tracks unacknowledged deltas in its own process. Claiming
     // those from Node persists the usage but leaves that writer's overlay outstanding.
@@ -322,6 +336,43 @@ export class ApiKeyStore {
       this.rpmBuckets.set(id, arr)
     } else {
       arr.push(now)
+    }
+  }
+
+  _tpmState(id, now = Date.now()) {
+    const cutoff = now - 60_000
+    const current = (this.tpmBuckets.get(id) || []).filter((entry) => entry.at > cutoff && entry.tokens > 0)
+    if (current.length) this.tpmBuckets.set(id, current)
+    else this.tpmBuckets.delete(id)
+    return { tokens: current.reduce((sum, entry) => sum + entry.tokens, 0), entries: current }
+  }
+
+  _recordTpm(id, tokens, now = Date.now()) {
+    const amount = Math.max(0, Math.floor(Number(tokens) || 0))
+    if (!amount) return
+    const state = this._tpmState(id, now)
+    state.entries.push({ at: now, tokens: amount })
+    this.tpmBuckets.set(id, state.entries)
+  }
+
+  _tpmGate(rec, now = Date.now()) {
+    const limit = Math.max(0, Math.floor(Number(rec?.tpm) || 0))
+    if (!limit) return { ok: true }
+    const state = this._tpmState(rec.id, now)
+    if (state.tokens < limit) return { ok: true }
+    const resetMs = Math.max(now + 1, (state.entries[0]?.at || now) + 60_000)
+    return {
+      ok: false,
+      code: 'api_key_tpm_limit',
+      message: `API key token rate limit (${limit}/min)`,
+      status: 429,
+      limit_type: 'tpm',
+      current: state.tokens,
+      limit,
+      remaining: 0,
+      reset_at: new Date(resetMs).toISOString(),
+      retry_after: Math.max(1, Math.ceil((resetMs - now) / 1000)),
+      detail: { tpm: limit, current: state.tokens },
     }
   }
 
@@ -750,6 +801,7 @@ export class ApiKeyStore {
       user_id: input.user_id ?? null,
       group_id: input.group_id ?? 1,
       rpm: clampInt(input.rpm, 0, 1e6, 0),
+      tpm: clampInt(input.tpm, 0, 1e9, 0),
       expires_at: input.expires_at ? new Date(input.expires_at).toISOString() : null,
       created_at: nowIso(),
       updated_at: nowIso(),
@@ -785,12 +837,65 @@ export class ApiKeyStore {
     return { key, keyHash, rec }
   }
 
+  _assertOneActiveKeyPerUser(rec, { excludeId = null } = {}) {
+    const userId = String(rec?.user_id || '').trim()
+    if (!userId || String(rec?.status || '').toLowerCase() !== 'active' || rec?.deleted_at) return
+    const duplicate = this.repo
+      .list()
+      .find(
+        (item) =>
+          item?.id !== excludeId &&
+          !item?.deleted_at &&
+          String(item?.status || '').toLowerCase() === 'active' &&
+          String(item?.user_id || '').trim() === userId,
+      )
+    if (duplicate) {
+      throw Object.assign(new Error(`user ${userId} already has an active API key`), {
+        code: 'user_active_key_exists',
+        user_id: userId,
+        existing_key_id: duplicate.id,
+      })
+    }
+  }
+
+  async _assertOneActiveKeyPerUserAsync(rec, { excludeId = null } = {}) {
+    const userId = String(rec?.user_id || '').trim()
+    if (!userId || String(rec?.status || '').toLowerCase() !== 'active' || rec?.deleted_at) return
+    const rows = typeof this.repo.listAsync === 'function' ? await this.repo.listAsync() : this.repo.list()
+    const duplicate = rows.find(
+      (item) =>
+        item?.id !== excludeId &&
+        !item?.deleted_at &&
+        String(item?.status || '').toLowerCase() === 'active' &&
+        String(item?.user_id || '').trim() === userId,
+    )
+    if (duplicate) {
+      throw Object.assign(new Error(`user ${userId} already has an active API key`), {
+        code: 'user_active_key_exists',
+        user_id: userId,
+        existing_key_id: duplicate.id,
+      })
+    }
+  }
+
   create(input = {}) {
     const { key, keyHash, rec } = this._buildCreateRecord(input)
     if (this.repo.getByHash(keyHash) || this.repo.getByKey(key)) {
       throw Object.assign(new Error('key already exists'), { code: 'key_exists' })
     }
-    const stored = this.repo.insert(rec)
+    this._assertOneActiveKeyPerUser(rec)
+    let stored
+    try {
+      stored = this.repo.insert(rec)
+    } catch (err) {
+      if (err?.code === '23505' && String(err?.constraint || '').includes('one_active_per_user')) {
+        throw Object.assign(new Error(`user ${rec.user_id} already has an active API key`), {
+          code: 'user_active_key_exists',
+          user_id: rec.user_id,
+        })
+      }
+      throw err
+    }
     this._invalidateHash(keyHash, 'created')
     return { ...stored, key, _plain_key: key }
   }
@@ -804,7 +909,19 @@ export class ApiKeyStore {
     if (existingByHash || existingByKey) {
       throw Object.assign(new Error('key already exists'), { code: 'key_exists' })
     }
-    const stored = await this.repo.insertAsync(rec)
+    await this._assertOneActiveKeyPerUserAsync(rec)
+    let stored
+    try {
+      stored = await this.repo.insertAsync(rec)
+    } catch (err) {
+      if (err?.code === '23505' && String(err?.constraint || '').includes('one_active_per_user')) {
+        throw Object.assign(new Error(`user ${rec.user_id} already has an active API key`), {
+          code: 'user_active_key_exists',
+          user_id: rec.user_id,
+        })
+      }
+      throw err
+    }
     this._invalidateHash(keyHash, 'created')
     return { ...stored, key, _plain_key: key }
   }
@@ -828,6 +945,7 @@ export class ApiKeyStore {
     if (patch.group_id != null) rec.group_id = Number(patch.group_id) || 1
     if (patch.user_id != null) rec.user_id = patch.user_id
     if (patch.rpm != null) rec.rpm = clampInt(patch.rpm, 0, 1e6, rec.rpm)
+    if (patch.tpm != null) rec.tpm = clampInt(patch.tpm, 0, 1e9, rec.tpm)
     if (patch.expires_at === null) rec.expires_at = null
     else if (patch.expires_at != null) {
       const iso = new Date(patch.expires_at).toISOString()
@@ -898,7 +1016,19 @@ export class ApiKeyStore {
     const rec = this.repo.getById(id)
     if (!rec) return null
     this._applyUpdatePatch(id, rec, patch)
-    const updated = this.repo.update(rec)
+    this._assertOneActiveKeyPerUser(rec, { excludeId: id })
+    let updated
+    try {
+      updated = this.repo.update(rec)
+    } catch (err) {
+      if (err?.code === '23505' && String(err?.constraint || '').includes('one_active_per_user')) {
+        throw Object.assign(new Error(`user ${rec.user_id} already has an active API key`), {
+          code: 'user_active_key_exists',
+          user_id: rec.user_id,
+        })
+      }
+      throw err
+    }
     this._afterUpdate(id, rec, patch)
     return this._overlayDbRecord(updated)
   }
@@ -907,7 +1037,19 @@ export class ApiKeyStore {
     const rec = await this.repo.getByIdAsync(id)
     if (!rec) return null
     this._applyUpdatePatch(id, rec, patch)
-    const updated = await this.repo.updateAsync(rec)
+    await this._assertOneActiveKeyPerUserAsync(rec, { excludeId: id })
+    let updated
+    try {
+      updated = await this.repo.updateAsync(rec)
+    } catch (err) {
+      if (err?.code === '23505' && String(err?.constraint || '').includes('one_active_per_user')) {
+        throw Object.assign(new Error(`user ${rec.user_id} already has an active API key`), {
+          code: 'user_active_key_exists',
+          user_id: rec.user_id,
+        })
+      }
+      throw err
+    }
     this._afterUpdate(id, rec, patch)
     return this._overlayDbRecord(updated)
   }
@@ -997,6 +1139,7 @@ export class ApiKeyStore {
       this._redisSlots.delete(id)
     }
     this.rpmBuckets.delete(id)
+    this.tpmBuckets.delete(id)
     this._keySnapshots.delete(id)
     this._pendingUsage.delete(id)
     if (prev?.key_hash) this._invalidateHash(prev.key_hash, 'removed')
@@ -1164,6 +1307,8 @@ export class ApiKeyStore {
     const effective = this._mergePendingSnapshot(rec)
     const baseGate = this._checkStaticAndQuotaLimits(effective, now)
     if (!baseGate.ok) return baseGate
+    const tpmGate = this._tpmGate(effective, now)
+    if (!tpmGate.ok) return tpmGate
     if (effective.rpm > 0) {
       const { count: n, timestamps } = this._rpmState(effective.id, now)
       if (n >= effective.rpm) {
@@ -1233,6 +1378,8 @@ export class ApiKeyStore {
     const effective = this._mergePendingSnapshot(rec)
     const baseGate = this._checkStaticAndQuotaLimits(effective, now)
     if (!baseGate.ok) return baseGate
+    const tpmGate = this._tpmGate(effective, now)
+    if (!tpmGate.ok) return tpmGate
 
     const cache = getCacheRuntime()
     const useRedis = Boolean(cache?.client?.hasRedis)
@@ -1367,6 +1514,8 @@ export class ApiKeyStore {
     }
     const rpm = Number(rec.rpm) || 0
     const rpmNow = this._rpmCount(rec.id, now)
+    const tpm = Number(rec.tpm) || 0
+    const tpmNow = this._tpmState(rec.id, now).tokens
     const maxConcurrency = Number(rec.max_concurrency) || 0
     const inflight = this.inflight.get(rec.id) || 0
     let user = null
@@ -1405,6 +1554,7 @@ export class ApiKeyStore {
       windows,
       requests: limitView(Number(rec.quota_requests) || 0, Number(rec.quota_requests_used) || 0),
       rpm: { limit: rpm > 0 ? rpm : null, current: rpmNow, exceeded: rpm > 0 && rpmNow >= rpm },
+      tpm: { limit: tpm > 0 ? tpm : null, current: tpmNow, exceeded: tpm > 0 && tpmNow >= tpm },
       concurrency: {
         limit: maxConcurrency > 0 ? maxConcurrency : null,
         inflight,
@@ -1435,6 +1585,8 @@ export class ApiKeyStore {
     const effective = this._mergePendingSnapshot(rec)
     const baseGate = this._checkStaticAndQuotaLimits(effective, now)
     if (!baseGate.ok) return baseGate
+    const tpmGate = this._tpmGate(effective, now)
+    if (!tpmGate.ok) return tpmGate
 
     const cache = getCacheRuntime()
     if (!cache?.client?.hasRedis) {
@@ -1443,25 +1595,6 @@ export class ApiKeyStore {
 
     const id = effective.id
     const conc = cache.concurrency
-
-    if (effective.rpm > 0) {
-      const rpmRes = await conc.checkAndIncrRpm('key', id, effective.rpm, 60)
-      if (!rpmRes.allowed) {
-        return {
-          ok: false,
-          code: 'api_key_rate_limit',
-          message: `API key rate limit exceeded (${effective.rpm}/min)`,
-          status: 429,
-          limit_type: 'rpm',
-          current: rpmRes.current,
-          limit: effective.rpm,
-          remaining: 0,
-          reset_at: rpmRes.resetAt ? new Date(rpmRes.resetAt).toISOString() : null,
-          retry_after: rpmRes.retryAfterSec || 1,
-          detail: { rpm: effective.rpm, current: rpmRes.current },
-        }
-      }
-    }
 
     const reqToken = `${process.pid}:${now}:${crypto.randomBytes(4).toString('hex')}`
     let hasKeySlot = false
@@ -1512,6 +1645,30 @@ export class ApiKeyStore {
           }
         }
         hasUserSlot = true
+      }
+    }
+
+    // Count RPM only after both concurrency slots are held. This prevents a
+    // queued retry that loses a key/user slot race from consuming a minute
+    // bucket without ever sending a model request.
+    if (effective.rpm > 0) {
+      const rpmRes = await conc.checkAndIncrRpm('key', id, effective.rpm, 60)
+      if (!rpmRes.allowed) {
+        if (hasKeySlot) await conc.releaseKey(id, reqToken).catch(() => {})
+        if (hasUserSlot && effective.user_id) await conc.releaseUser(effective.user_id, reqToken).catch(() => {})
+        return {
+          ok: false,
+          code: 'api_key_rate_limit',
+          message: `API key rate limit exceeded (${effective.rpm}/min)`,
+          status: 429,
+          limit_type: 'rpm',
+          current: rpmRes.current,
+          limit: effective.rpm,
+          remaining: 0,
+          reset_at: rpmRes.resetAt ? new Date(rpmRes.resetAt).toISOString() : null,
+          retry_after: rpmRes.retryAfterSec || 1,
+          detail: { rpm: effective.rpm, current: rpmRes.current },
+        }
       }
     }
 
@@ -1681,6 +1838,7 @@ export class ApiKeyStore {
 
     const cache = getCacheRuntime()
     const nowMs = Date.now()
+    this._recordTpm(id, tokens_in + tokens_out, nowMs)
     const now = new Date(nowMs).toISOString()
 
     // Direct write-through, including the occasional control-plane usage record when Rust owns the queue.

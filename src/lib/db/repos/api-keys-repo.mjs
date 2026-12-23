@@ -19,6 +19,7 @@ const COLUMNS = [
   'quota_requests',
   'quota_requests_used',
   'rpm',
+  'tpm',
   'expires_at',
   'created_at',
   'updated_at',
@@ -70,6 +71,7 @@ const WINDOWS = [
 const NUMERIC_DEFAULT_0 = new Set([
   'quota_requests',
   'quota_requests_used',
+  'tpm',
   'requests',
   'tokens_in',
   'tokens_out',
@@ -241,13 +243,23 @@ export class ApiKeysRepo {
     this.db = db
     this._pgPool = pgPool || null
     this._isPostgresDb = db?.engine === 'postgres'
+    // A few migration/compatibility tests still open a minimal SQLite-shaped
+    // api_keys table. Keep the repository usable against those legacy tables
+    // while PostgreSQL always uses the complete migrated column set.
+    this._columns = COLUMNS
+    if (!this._isPostgresDb) {
+      try {
+        const present = new Set(db.prepare('PRAGMA table_info(api_keys)').all().map((row) => String(row.name)))
+        if (present.size) this._columns = COLUMNS.filter((column) => present.has(column))
+      } catch {}
+    }
     this._list = db.prepare('SELECT * FROM api_keys WHERE deleted_at IS NULL ORDER BY created_at')
     this._get = db.prepare('SELECT * FROM api_keys WHERE id = ? AND deleted_at IS NULL')
     this._getByKey = db.prepare('SELECT * FROM api_keys WHERE key = ? AND deleted_at IS NULL')
     this._getByHash = db.prepare('SELECT * FROM api_keys WHERE key_hash = ? AND deleted_at IS NULL')
     this._insert = db.prepare(`
-      INSERT INTO api_keys (${COLUMNS.join(', ')})
-      VALUES (${COLUMNS.map(() => '?').join(', ')})
+      INSERT INTO api_keys (${this._columns.join(', ')})
+      VALUES (${this._columns.map(() => '?').join(', ')})
     `)
     this._delete = db.prepare('DELETE FROM api_keys WHERE id = ?')
     this._recordUsage = db.prepare(this._isPostgresDb ? PG_RECORD_USAGE_SQL : SQLITE_RECORD_USAGE_SQL)
@@ -315,7 +327,7 @@ export class ApiKeysRepo {
   }
 
   insert(rec) {
-    this._insert.run(...COLUMNS.map((c) => toValue(rec, c)))
+    this._insert.run(...this._columns.map((c) => toValue(rec, c)))
     return this.getById(rec.id)
   }
 
@@ -343,8 +355,9 @@ export class ApiKeysRepo {
 
   /** Full-row update from a record object (id immutable). */
   update(rec) {
-    const sql = `UPDATE api_keys SET ${UPDATE_COLUMNS.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`
-    this.db.prepare(sql).run(...UPDATE_COLUMNS.map((c) => toValue(rec, c)), rec.id)
+    const updateColumns = this._columns.filter((column) => column !== 'id')
+    const sql = `UPDATE api_keys SET ${updateColumns.map((c) => `${c} = ?`).join(', ')} WHERE id = ?`
+    this.db.prepare(sql).run(...updateColumns.map((c) => toValue(rec, c)), rec.id)
     return this.getById(rec.id)
   }
 

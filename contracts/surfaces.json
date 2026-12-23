@@ -128,12 +128,14 @@
    "tables": [
     "request_attempts",
     "request_log_debug",
+    "admission_tickets",
     "sticky_sessions",
     "thinking_signature_owners",
     "usage_logs"
    ],
    "node_paths": [
     "src/lib/protocol/",
+    "src/lib/admission/",
     "src/lib/identity/",
     "src/lib/redaction/",
     "src/lib/pool/api-openai.mjs",

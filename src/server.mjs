@@ -151,6 +151,8 @@ import { GeminiOwnersRepo } from './lib/db/repos/gemini-owners-repo.mjs'
 import { bootstrapSchedulerPools } from './lib/db/repos/scheduler-pools-repo.mjs'
 import { createSchedulerRuntime, formatNodeKey, parseNodeKey } from './lib/scheduler/scheduler-runtime.mjs'
 import { createDailySessionGate } from './lib/pool/daily-session-gate.mjs'
+import { createAdmissionQueue } from './lib/admission/admission-queue.mjs'
+import { fairUserIdForKey } from './lib/admission/fair-identity.mjs'
 import { SettingsRepo } from './lib/db/repos/settings-repo.mjs'
 import { ApiEndpointStore } from './lib/admin/api-endpoints.mjs'
 import { ApiScheduler } from './lib/pool/api-scheduler.mjs'
@@ -682,6 +684,7 @@ let failoverRunner
 let groupsRepo
 let schedulerRuntime = null
 let dailySessionGate = null
+let admissionQueue = null
 
 const routingRt = createRoutingRuntime({
   get routingConfig() {
@@ -868,6 +871,29 @@ const apiKeyStore = new ApiKeyStore({
   dataDir: cfg.paths.data,
   rustOwnsUsageQueue: embeddedControlPlanePolicy.rustOwnsUsageQueue,
 })
+admissionQueue = createAdmissionQueue({
+  pgPool: getPgPool?.(),
+  queueMax: Number(routingConfig?.admission?.queue_max) || 10_000,
+  ticketTtlMs: Number(routingConfig?.admission?.ticket_ttl_ms) || 30 * 60_000,
+  pollMs: Number(routingConfig?.admission?.poll_ms) || 250,
+  maxActive: (() => {
+    const configured = Number(routingConfig?.admission?.max_active)
+    if (Number.isFinite(configured) && configured >= 0) return configured
+    return listVms(cfg.paths.project)
+      .filter((vm) => isCodexVm(vm))
+      .reduce(
+        (sum, vm) =>
+          sum +
+          Math.max(
+            1,
+            Number(vm?.policy?.maxConcurrency ?? vm?.codex?.max_concurrency ?? routingConfig?.concurrency?.default_max_per_account ?? 3) || 3,
+          ),
+        0,
+      )
+  })(),
+  logger: console,
+})
+admissionQueue.start()
 runAtActivation('api-key-usage-flusher', () => {
   apiKeyStore.startUsageFlusher()
 })
@@ -1832,6 +1858,7 @@ const { handleProtocol, handleSearch, handleImages } = createHandleProtocol({
   readBody,
   requireAuth,
   requireAuthAsync,
+  admissionQueue,
   cfg,
   requestLog,
   stickyRouter,
@@ -2472,6 +2499,9 @@ let leaderJobsStopped = false
 function stopLeaderJobs() {
   if (leaderJobsStopped) return
   leaderJobsStopped = true
+  try {
+    admissionQueue?.stop?.()
+  } catch {}
   for (const fn of leaderStoppers.splice(0)) {
     try {
       fn()
@@ -2671,6 +2701,7 @@ const gracefulShutdown = createGracefulShutdown({
       { name: 'account-quota', fn: () => accountQuota?.flushQuota?.() },
       { name: 'codex-runtime-store', fn: () => codexRuntimeStore?.close?.() },
       { name: 'api-key-usage', fn: () => apiKeyStore.close() },
+      { name: 'admission-queue', fn: () => admissionQueue?.stop?.() },
       { name: 'proxy-pool', fn: () => proxyPool?.flush?.() },
       { name: 'jev-usage', fn: () => jevUsageRepo.close() },
       { name: 'credential-lifecycle', fn: () => lifecycleTracker?.stop?.() },
@@ -2831,6 +2862,7 @@ const server = http.createServer(async (req, res) => {
         capabilities: GATEWAY_CAPABILITIES,
         limitations: LIMITATIONS,
         stats,
+        admission: admissionQueue?.snapshot?.() || null,
         health_probe: healthMonitor?.getSnapshot?.() || null,
         api_kernel: {
           ...apiKernelSnapshot(cfg),
@@ -2855,11 +2887,108 @@ const server = http.createServer(async (req, res) => {
           usage: '/v1/usage',
           me_quota: '/v1/me/quota',
           me_usage: '/v1/me/usage',
+          admission_tickets: '/v1/admission/tickets',
           models: '/v1/models',
           intercept_rules: '/admin/intercept/rules',
         },
         vm: { id: cfg.vm.id, email: cfg.vm.email },
       })
+    }
+
+    // Durable admission-ticket surface for Codex-aware clients. The actual
+    // model request still goes through the normal `/v1/responses` path, while
+    // these endpoints expose queue state without sending heartbeat requests to
+    // the upstream provider.
+    const admissionMatch = p.match(/^\/v1\/admission\/tickets(?:\/([^/]+))?(?:\/(events|claim))?$/)
+    if (admissionMatch) {
+      if (!(await requireAuthAsync(req, res, { keyGate: false }))) return
+      const userId =
+        req.apiKeyKind === 'managed'
+          ? fairUserIdForKey(req.apiKeyRecord)
+          : String(req.panelUserId || 'master').trim() || 'master'
+      const ticketId = admissionMatch[1] || null
+      const action = admissionMatch[2] || null
+      if (req.method === 'POST' && !ticketId && !action) {
+        let body
+        try {
+          body = await readBody(req, 64 * 1024)
+        } catch (err) {
+          return json(res, 400, { error: { code: 'invalid_json', message: err?.message || 'Invalid JSON body' } })
+        }
+        const status = await admissionQueue.createExternal({
+          user_id: userId,
+          api_key_id: req.apiKeyRecord?.id || null,
+          request_id: body?.request_id || req.headers?.['x-request-id'] || null,
+          task_id: body?.task_id || req.headers?.['x-codex-task-id'] || null,
+          turn_id: body?.turn_id || req.headers?.['x-codex-turn-id'] || null,
+          session_id: body?.session_id || req.headers?.['session-id'] || req.headers?.['x-session-id'] || null,
+          pool_id: body?.pool_id || null,
+          model: body?.model || null,
+          model_family: body?.model_family || 'openai',
+          estimated_input_tokens: body?.estimated_input_tokens,
+          estimated_output_tokens: body?.estimated_output_tokens,
+          ttl_ms: body?.ttl_ms,
+          reserve: async () => {
+            if (!req.apiKeyRecord) return { ok: true, release: () => {} }
+            const gate = await apiKeyStore.acquireAsync(req.apiKeyRecord)
+            if (!gate.ok) return gate
+            return { ok: true, release: () => apiKeyStore.release(req.apiKeyRecord) }
+          },
+        })
+        res.setHeader('location', `/v1/admission/tickets/${status.ticket_id}`)
+        return json(res, 202, { ok: true, ticket: status })
+      }
+      if (req.method === 'GET' && ticketId && action === 'events') {
+        const initial = await admissionQueue.get(ticketId, userId)
+        if (!initial) return json(res, 404, { error: { code: 'admission_ticket_not_found', message: 'Ticket not found' } })
+        res.writeHead(200, {
+          'content-type': 'text/event-stream; charset=utf-8',
+          'cache-control': 'no-cache, no-transform',
+          connection: 'keep-alive',
+          ...corsHeadersForRequest(req),
+        })
+        const send = (event, value) => {
+          if (res.writableEnded || res.destroyed) return
+          res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
+        }
+        send('status', initial)
+        if (['completed', 'failed', 'cancelled', 'expired'].includes(initial.state)) return res.end()
+        const unsubscribe = admissionQueue.subscribe(ticketId, userId, (value) => {
+          send('status', value)
+          if (['completed', 'failed', 'cancelled', 'expired'].includes(value?.state)) close()
+        })
+        const keepalive = setInterval(() => {
+          if (res.writableEnded || res.destroyed) return
+          res.write(': keepalive\n\n')
+        }, 15_000)
+        const close = () => {
+          clearInterval(keepalive)
+          unsubscribe()
+          if (!res.writableEnded) res.end()
+        }
+        req.once('aborted', close)
+        res.once('close', close)
+        return
+      }
+      if (req.method === 'GET' && ticketId && !action) {
+        const status = await admissionQueue.get(ticketId, userId)
+        if (!status) return json(res, 404, { error: { code: 'admission_ticket_not_found', message: 'Ticket not found' } })
+        return json(res, 200, { ok: true, ticket: status })
+      }
+      if (req.method === 'GET' && !ticketId && !action) {
+        return json(res, 200, { ok: true, queue: admissionQueue.snapshot(), tickets: await admissionQueue.listForUser(userId) })
+      }
+      if (req.method === 'POST' && ticketId && action === 'claim') {
+        const status = await admissionQueue.claim(ticketId, userId, req.headers?.['x-admission-claim-token'])
+        if (!status) return json(res, 409, { error: { code: 'admission_ticket_not_claimable', message: 'Ticket is not claimable' } })
+        return json(res, 200, { ok: true, ticket: status })
+      }
+      if (req.method === 'DELETE' && ticketId && !action) {
+        const cancelled = await admissionQueue.cancel(ticketId, userId)
+        if (!cancelled) return json(res, 404, { error: { code: 'admission_ticket_not_found', message: 'Ticket not found' } })
+        return json(res, 200, { ok: true })
+      }
+      return json(res, 405, { error: { code: 'admission_method_not_allowed', message: 'Method not allowed' } })
     }
 
     const singleModelGet = req.method === 'GET' ? parseGeminiModelGetPath(p) : null

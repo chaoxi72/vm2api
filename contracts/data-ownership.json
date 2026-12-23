@@ -49,6 +49,11 @@
     "rust"
    ]
   },
+  "admission_tickets": {
+   "writers": [
+    "node"
+   ]
+  },
   "auth_cache_invalidation_outbox": {
    "writers": [
     "node"
