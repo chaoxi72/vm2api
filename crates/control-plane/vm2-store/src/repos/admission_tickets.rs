@@ -269,6 +269,7 @@ impl AdmissionTicketsRepo {
                     SET state='claimed', claimed_at_ms=$4, updated_at_ms=$4
                   WHERE id=$1 AND user_id=$2 AND state='admitted'
                     AND expires_at_ms>$4
+                    AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms>$4)
                     AND ($3::text IS NULL OR lease_owner=$3)
                   RETURNING *",
                 &[&id, &user_id, &lease_owner, &now],
