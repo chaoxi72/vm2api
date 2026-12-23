@@ -33,6 +33,8 @@ struct SubmitBody {
     #[serde(default)]
     payload: Option<Value>,
     #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
     ttl_ms: Option<i64>,
     #[serde(default)]
     expires_at_ms: Option<i64>,
@@ -136,6 +138,27 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
                 );
             }
         };
+        let requested_model = input
+            .model
+            .as_deref()
+            .or_else(|| {
+                input
+                    .payload
+                    .as_ref()
+                    .and_then(|v| v.get("model"))
+                    .and_then(Value::as_str)
+            })
+            .map(str::trim)
+            .filter(|v| !v.is_empty());
+        if let Some(model) = requested_model
+            && !key.as_ref().is_some_and(|k| k.allows_model(model))
+        {
+            return error(
+                StatusCode::FORBIDDEN,
+                "model_not_allowed",
+                "The API key is not allowed to use this model",
+            );
+        }
         let now = store.now_ms();
         let ttl = input
             .ttl_ms
@@ -144,6 +167,18 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
         let expires_at_ms = input
             .expires_at_ms
             .unwrap_or_else(|| now.saturating_add(ttl));
+        let mut payload = input.payload;
+        if let Some(model) = requested_model {
+            match payload.as_mut() {
+                Some(Value::Object(object)) => {
+                    object
+                        .entry("model")
+                        .or_insert_with(|| Value::String(model.to_owned()));
+                }
+                None => payload = Some(json!({"model": model})),
+                _ => {}
+            }
+        }
         let create = CreateAdmissionTicket {
             user_id: user_id.to_owned(),
             api_key_id: api_key_id.to_owned(),
@@ -152,7 +187,7 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
             pool_id: input.pool_id,
             priority: input.priority,
             estimated_tokens: input.estimated_tokens,
-            payload: input.payload,
+            payload,
             expires_at_ms,
         };
         let pool = create.pool_id.clone();
@@ -167,9 +202,15 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
     }
 
     if (path == PREFIX || path == "/v1/admission/queue/depth") && method == http::Method::GET {
+        let pool = req.uri().query().and_then(|query| {
+            query.split('&').find_map(|pair| {
+                let (name, value) = pair.split_once('=')?;
+                (name == "pool_id" && !value.trim().is_empty()).then(|| value.to_owned())
+            })
+        });
         let depth = store
             .admission_tickets()
-            .queue_depth(None)
+            .queue_depth(pool.as_deref())
             .await
             .unwrap_or(0);
         return (StatusCode::OK, Json(json!({ "queue_depth": depth }))).into_response();
@@ -248,4 +289,30 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
         "method_not_allowed",
         "Unsupported admission ticket operation",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compact_str::CompactString;
+
+    fn key(owner: Option<&str>) -> ApiKeyAuthRecord {
+        ApiKeyAuthRecord {
+            id: CompactString::const_new("key-1"),
+            owner_id: owner.map(CompactString::from),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn unbound_key_is_rejected() {
+        assert!(identity(Some(&key(None))).is_err());
+        assert!(identity(None).is_err());
+    }
+
+    #[test]
+    fn bound_key_provides_stable_identity() {
+        let k = key(Some("user-1"));
+        assert_eq!(identity(Some(&k)).unwrap(), ("user-1", "key-1"));
+    }
 }
