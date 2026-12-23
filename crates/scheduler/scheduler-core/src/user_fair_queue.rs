@@ -8,7 +8,7 @@
 //!
 //! The queue is deliberately independent from the transport and persistence
 //! layers.  Callers can persist the returned item id and rebuild the queue on
-//! restart, then use [`FairAdmissionQueue::bind_task`] to restore affinity.
+//! restart, then use [`FairAdmissionQueue::bind_user_task`] to restore affinity.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -71,7 +71,11 @@ struct UserLane<T> {
 pub struct FairAdmissionQueue<T> {
     users: HashMap<String, UserLane<T>>,
     order: VecDeque<String>,
+    /// Legacy task-only bindings restored from older snapshots.
     task_accounts: HashMap<String, String>,
+    /// Product-level affinity is scoped by user so two tenants using the same task id cannot
+    /// borrow one another's account.
+    user_task_accounts: HashMap<(String, String), String>,
     next_id: u64,
 }
 
@@ -87,6 +91,7 @@ impl<T> FairAdmissionQueue<T> {
             users: HashMap::new(),
             order: VecDeque::new(),
             task_accounts: HashMap::new(),
+            user_task_accounts: HashMap::new(),
             next_id: 1,
         }
     }
@@ -141,6 +146,24 @@ impl<T> FairAdmissionQueue<T> {
         }
     }
 
+    /// Restore a task affinity with the user scope used by new tickets.
+    pub fn bind_user_task(
+        &mut self,
+        user_id: impl Into<String>,
+        task_id: impl Into<String>,
+        account_id: impl Into<String>,
+    ) {
+        let user_id = user_id.into();
+        let task_id = task_id.into();
+        let account_id = account_id.into();
+        if !user_id.trim().is_empty()
+            && !task_id.trim().is_empty()
+            && !account_id.trim().is_empty()
+        {
+            self.user_task_accounts.insert((user_id, task_id), account_id);
+        }
+    }
+
     pub fn task_account(&self, task_id: &str) -> Option<&str> {
         self.task_accounts.get(task_id).map(String::as_str)
     }
@@ -148,6 +171,11 @@ impl<T> FairAdmissionQueue<T> {
     /// Explicitly forget a task affinity after the task/session expires.
     pub fn unbind_task(&mut self, task_id: &str) -> Option<String> {
         self.task_accounts.remove(task_id)
+    }
+
+    pub fn unbind_user_task(&mut self, user_id: &str, task_id: &str) -> Option<String> {
+        self.user_task_accounts
+            .remove(&(user_id.to_owned(), task_id.to_owned()))
     }
 
     pub fn len(&self) -> usize {
@@ -211,8 +239,10 @@ impl<T> FairAdmissionQueue<T> {
         let mut served_in_round = HashSet::new();
 
         while result.len() < max_slots && !slots.is_empty() && !self.is_empty() {
-            let eligible_users = self.user_count();
-            if eligible_users > 1 && served_in_round.len() >= eligible_users {
+            // Keep the multi-user round in force even when an earlier selection drained one
+            // lane. Otherwise the last user in a batch would be treated as a lone user and
+            // `allow_idle_borrow = false` would incorrectly stop the batch after one item.
+            if initial_users > 1 && served_in_round.len() >= self.user_count().max(1) {
                 served_in_round.clear();
             }
             let mut selected = None;
@@ -229,7 +259,7 @@ impl<T> FairAdmissionQueue<T> {
                     self.users.remove(&user_id);
                     continue;
                 }
-                let can_take_turn = if eligible_users <= 1 {
+                let can_take_turn = if initial_users <= 1 {
                     allow_idle_borrow || served_in_round.is_empty()
                 } else {
                     !served_in_round.contains(&user_id)
@@ -247,7 +277,11 @@ impl<T> FairAdmissionQueue<T> {
                 let preferred = front
                     .task_id
                     .as_ref()
-                    .and_then(|task| self.task_accounts.get(task));
+                    .and_then(|task| {
+                        self.user_task_accounts
+                            .get(&(user_id.clone(), task.clone()))
+                            .or_else(|| self.task_accounts.get(task))
+                    });
                 let slot_idx = preferred
                     .and_then(|account| slots.iter().position(|candidate| candidate == account))
                     .or_else(|| if preferred.is_some() { None } else { Some(0) });
@@ -264,8 +298,8 @@ impl<T> FairAdmissionQueue<T> {
             let lane = self.users.get_mut(&user_id).expect("selected lane exists");
             let item = lane.items.pop_front().expect("selected item exists");
             if let Some(task) = item.task_id.as_ref() {
-                self.task_accounts
-                    .entry(task.clone())
+                self.user_task_accounts
+                    .entry((user_id.clone(), task.clone()))
                     .or_insert_with(|| account_id.clone());
             }
             served_in_round.insert(user_id.clone());
@@ -372,5 +406,22 @@ mod tests {
                 .enqueue("alice", Some("task"), None::<String>, (), 0)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn task_affinity_is_scoped_by_user() {
+        let mut queue = FairAdmissionQueue::new();
+        queue.bind_user_task("alice", "shared-task", "acc-a");
+        queue.bind_user_task("bob", "shared-task", "acc-b");
+        queue
+            .enqueue("alice", Some("shared-task"), None::<String>, "a", 1)
+            .unwrap();
+        queue
+            .enqueue("bob", Some("shared-task"), None::<String>, "b", 2)
+            .unwrap();
+        let selected = queue.pop_batch(2, &accounts(&["acc-a", "acc-b"]), false);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].account_id, "acc-a");
+        assert_eq!(selected[1].account_id, "acc-b");
     }
 }
