@@ -914,7 +914,8 @@ impl AuthStore for GatewayAuthStore {
         tokens: u64,
         now_ms: u64,
     ) -> Result<TpmCheckResult, StoreError> {
-        self.check_and_incr_tpm_impl(key_id, limit, tokens, now_ms).await
+        self.check_and_incr_tpm_impl(key_id, limit, tokens, now_ms)
+            .await
     }
 
     async fn rollback_rpm(&self, key_id: &str, reset_at_ms: u64) {

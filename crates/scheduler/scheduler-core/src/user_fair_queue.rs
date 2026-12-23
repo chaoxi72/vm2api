@@ -156,11 +156,10 @@ impl<T> FairAdmissionQueue<T> {
         let user_id = user_id.into();
         let task_id = task_id.into();
         let account_id = account_id.into();
-        if !user_id.trim().is_empty()
-            && !task_id.trim().is_empty()
-            && !account_id.trim().is_empty()
+        if !user_id.trim().is_empty() && !task_id.trim().is_empty() && !account_id.trim().is_empty()
         {
-            self.user_task_accounts.insert((user_id, task_id), account_id);
+            self.user_task_accounts
+                .insert((user_id, task_id), account_id);
         }
     }
 
@@ -274,14 +273,11 @@ impl<T> FairAdmissionQueue<T> {
                 let Some(front) = lane.items.front() else {
                     continue;
                 };
-                let preferred = front
-                    .task_id
-                    .as_ref()
-                    .and_then(|task| {
-                        self.user_task_accounts
-                            .get(&(user_id.clone(), task.clone()))
-                            .or_else(|| self.task_accounts.get(task))
-                    });
+                let preferred = front.task_id.as_ref().and_then(|task| {
+                    self.user_task_accounts
+                        .get(&(user_id.clone(), task.clone()))
+                        .or_else(|| self.task_accounts.get(task))
+                });
                 let slot_idx = preferred
                     .and_then(|account| slots.iter().position(|candidate| candidate == account))
                     .or_else(|| if preferred.is_some() { None } else { Some(0) });

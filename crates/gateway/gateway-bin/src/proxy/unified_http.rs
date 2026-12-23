@@ -1,8 +1,8 @@
 use super::auth_quota::authenticate_and_gate_quota_inner;
 use super::{
-    GatewayDataPlane, GatewayHttpState, acquire_key_and_user_conc_or_429,
-    current_time_ms, extract_api_key_token_with_uri, extract_client_ip, extract_device_id,
-    proxy_http_streaming, rollback_rpm_bounded, to_enabled_target_platforms,
+    GatewayDataPlane, GatewayHttpState, acquire_key_and_user_conc_or_429, current_time_ms,
+    extract_api_key_token_with_uri, extract_client_ip, extract_device_id, proxy_http_streaming,
+    rollback_rpm_bounded, to_enabled_target_platforms,
 };
 use crate::decompress::{DecompressError, decompress_request_body_if_encoded};
 use crate::handover::InflightGuard;
@@ -696,7 +696,8 @@ async fn handle_unified_http_inner(
                     "api_key_tpm_limit",
                     "API key token-per-minute limit exceeded. Retry later.",
                 );
-                if let Ok(value) = HeaderValue::from_str(&result.retry_after_sec.max(1).to_string()) {
+                if let Ok(value) = HeaderValue::from_str(&result.retry_after_sec.max(1).to_string())
+                {
                     resp.headers_mut().insert(header::RETRY_AFTER, value);
                 }
                 return resp;

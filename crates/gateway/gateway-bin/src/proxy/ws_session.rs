@@ -34,6 +34,20 @@ use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
+fn estimate_ws_tpm_tokens(body: &[u8]) -> u64 {
+    let input = (body.len() as u64).saturating_add(3) / 4;
+    let output = serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("max_output_tokens")
+                .or_else(|| value.get("max_tokens"))
+                .and_then(serde_json::Value::as_u64)
+        })
+        .unwrap_or(0);
+    input.saturating_add(output).max(1)
+}
+
 async fn close_ws_with_code(socket: &mut WebSocket, code: u16, reason: &'static str) {
     let _ = socket
         .send(WsMessage::Close(Some(CloseFrame {
@@ -813,6 +827,62 @@ async fn run_responses_ws_session(
                 continue;
             }
         };
+
+        if let Some(limit) = (live_key.effective_tpm() > 0).then(|| live_key.effective_tpm() as u64)
+        {
+            let estimate = estimate_ws_tpm_tokens(&normalized_bytes);
+            match dp
+                .auth_store
+                .check_and_incr_tpm(live_key.id.as_str(), limit, estimate, current_time_ms())
+                .await
+            {
+                Ok(result) if result.allowed => {}
+                Ok(result) => {
+                    drop(conc_permit);
+                    let err_frame = ws_error_frame(
+                        429,
+                        "rate_limit_error",
+                        "api_key_tpm_limit",
+                        format!(
+                            "API key token-per-minute limit exceeded ({}/{})",
+                            result.current, result.limit
+                        ),
+                        None,
+                        None,
+                        None,
+                    );
+                    if socket
+                        .send(WsMessage::Text(err_frame.into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    warn!(error = %err, key_id = %live_key.id, "AuthStore TPM check failed on Responses WebSocket turn");
+                    drop(conc_permit);
+                    let err_frame = ws_error_frame(
+                        503,
+                        "api_error",
+                        "tpm_limiter_unavailable",
+                        "Token limiter unavailable",
+                        None,
+                        None,
+                        None,
+                    );
+                    if socket
+                        .send(WsMessage::Text(err_frame.into()))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            }
+        }
 
         let req_id = CompactString::from(format!("ws_{}", uuid::Uuid::new_v4().simple()));
         let u_ctx = UnifiedRequestContext {

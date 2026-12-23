@@ -305,7 +305,8 @@ impl AdmissionTicketsRepo {
                 SET state='expired', updated_at_ms=$1, last_error=COALESCE(last_error,'ticket_ttl')
               WHERE state IN ('pending','admitted') AND expires_at_ms<=$1",
             &[&now_ms],
-        ).await?)
+        )
+        .await?)
     }
 
     /// Return admitted tickets whose scheduler lease was lost to `pending`, allowing a new
@@ -320,14 +321,11 @@ impl AdmissionTicketsRepo {
               WHERE state='admitted' AND expires_at_ms>$1
                 AND lease_expires_at_ms IS NOT NULL AND lease_expires_at_ms<=$1",
             &[&now_ms],
-        ).await?)
+        )
+        .await?)
     }
 
-    async fn position_for_row(
-        &self,
-        c: &deadpool_postgres::Object,
-        row: &Row,
-    ) -> Result<i64> {
+    async fn position_for_row(&self, c: &deadpool_postgres::Object, row: &Row) -> Result<i64> {
         let pool: Option<String> = row.get("pool_id");
         let priority: i32 = row.get("priority");
         let created: i64 = row.get("created_at_ms");

@@ -712,7 +712,11 @@ pub struct TpmCheckResult {
 
 impl TpmCheckResult {
     pub fn allowed_unlimited(now_ms: u64) -> Self {
-        Self { allowed: true, reset_at_ms: now_ms, ..Self::default() }
+        Self {
+            allowed: true,
+            reset_at_ms: now_ms,
+            ..Self::default()
+        }
     }
 }
 

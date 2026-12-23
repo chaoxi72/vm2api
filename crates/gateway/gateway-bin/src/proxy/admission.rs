@@ -157,8 +157,9 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
                     .and_then(Value::as_str)
             })
             .map(str::trim)
-            .filter(|v| !v.is_empty());
-        if let Some(model) = requested_model
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned);
+        if let Some(model) = requested_model.as_deref()
             && !key.as_ref().is_some_and(|k| k.allows_model(model))
         {
             return error(
@@ -176,7 +177,7 @@ pub async fn handle(store: Store, req: Request, key: Option<ApiKeyAuthRecord>) -
             .expires_at_ms
             .unwrap_or_else(|| now.saturating_add(ttl));
         let mut payload = input.payload;
-        if let Some(model) = requested_model {
+        if let Some(model) = requested_model.as_deref() {
             match payload.as_mut() {
                 Some(Value::Object(object)) => {
                     object
