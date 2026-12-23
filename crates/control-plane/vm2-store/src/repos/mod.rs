@@ -3,6 +3,7 @@
 //! invalidation the caller must publish (`Committed::publish(store.cache().as_ref())`).
 
 pub mod account_runtime;
+pub mod admission_tickets;
 pub mod accounts;
 pub mod api_endpoints;
 pub mod api_keys;

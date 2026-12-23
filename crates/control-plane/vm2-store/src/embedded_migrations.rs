@@ -64,4 +64,5 @@ pub const EMBEDDED_MIGRATIONS: &[(&str, &str)] = &[
     ("061_key_resource_scope.sql", include_str!("../../../../migrations/061_key_resource_scope.sql")),
     ("062_gemini_model_test.sql", include_str!("../../../../migrations/062_gemini_model_test.sql")),
     ("063_request_recovery.sql", include_str!("../../../../migrations/063_request_recovery.sql")),
+    ("064_admission_tickets.sql", include_str!("../../../../migrations/064_admission_tickets.sql")),
 ];

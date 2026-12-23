@@ -229,9 +229,11 @@ impl<T> FairAdmissionQueue<T> {
                     self.users.remove(&user_id);
                     continue;
                 }
-                let can_take_turn = eligible_users <= 1
-                    || !served_in_round.contains(&user_id)
-                    || (allow_idle_borrow && initial_users == 1);
+                let can_take_turn = if eligible_users <= 1 {
+                    allow_idle_borrow || served_in_round.is_empty()
+                } else {
+                    !served_in_round.contains(&user_id)
+                };
                 self.order.push_back(user_id.clone());
                 if !can_take_turn {
                     continue;
@@ -321,6 +323,20 @@ mod tests {
         let selected = queue.pop_batch(2, &accounts(&["acc-1", "acc-2"]), true);
         assert_eq!(selected.len(), 2);
         assert!(selected[1].borrowed_idle_slot);
+    }
+
+    #[test]
+    fn lone_user_without_borrow_only_gets_one_slot() {
+        let mut queue = FairAdmissionQueue::new();
+        queue
+            .enqueue("alice", None::<String>, None::<String>, 1, 1)
+            .unwrap();
+        queue
+            .enqueue("alice", None::<String>, None::<String>, 2, 2)
+            .unwrap();
+        let selected = queue.pop_batch(2, &accounts(&["acc-1", "acc-2"]), false);
+        assert_eq!(selected.len(), 1);
+        assert_eq!(queue.user_depth("alice"), 1);
     }
 
     #[test]

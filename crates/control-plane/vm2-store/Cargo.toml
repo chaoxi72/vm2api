@@ -26,6 +26,7 @@ tokio.workspace = true
 tokio-postgres.workspace = true
 tracing.workspace = true
 url.workspace = true
+uuid.workspace = true
 # Committed<T> / Invalidation: the write-result type shared by every vm2d service (plan F4).
 vm2-core.workspace = true
 

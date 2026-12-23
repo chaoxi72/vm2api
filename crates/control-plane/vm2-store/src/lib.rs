@@ -258,6 +258,10 @@ impl Store {
     pub fn accounts(&self) -> repos::accounts::AccountsRepo {
         repos::accounts::AccountsRepo::new(self.clone())
     }
+    /// Durable asynchronous front-door admission tickets.
+    pub fn admission_tickets(&self) -> repos::admission_tickets::AdmissionTicketsRepo {
+        repos::admission_tickets::AdmissionTicketsRepo::new(self.clone())
+    }
     pub fn account_runtime(&self) -> repos::account_runtime::AccountRuntimeRepo {
         repos::account_runtime::AccountRuntimeRepo::new(self.clone())
     }
