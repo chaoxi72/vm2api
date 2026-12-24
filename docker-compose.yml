@@ -213,7 +213,7 @@ services:
         bind:
           create_host_path: false
       - ./vms:/opt/vm2api/vms
-      - ./data:/opt/vm2api/data
+      - ${VM2API_DATA_MOUNT:-./data}:/opt/vm2api/data
       - ./bin:/opt/vm2api/bin
       - ./share:/opt/vm2api/share
       - ./store:/opt/vm2api/store
@@ -223,3 +223,4 @@ volumes:
   postgres_data:
   redis_data:
   redis_state_data:
+  vm2api_data:

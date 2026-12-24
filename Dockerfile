@@ -1,6 +1,8 @@
 # Control plane. Only source is in git: the console, kin-api-kernel, kin-redact,
 # and kin-scheduler build here; the slot payloads come from deploy/payload.json.
 # Multi-arch OCI index digest (linux/amd64 + linux/arm64), verified against Docker Hub.
+# The explicit default keeps the file usable with Docker's legacy builder too.
+ARG BUILDPLATFORM=linux/amd64
 ARG RUST_IMAGE=rust:1.98-bookworm@sha256:93ce27a88655056a51dbdd8f5f2d7ddc071c7b0070fb288a37b5a285fc83971e
 
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web

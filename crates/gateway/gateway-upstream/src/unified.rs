@@ -506,7 +506,7 @@ impl FailoverRunner {
         quota_hint_clear: bool,
     ) -> Result<UnifiedExecutionOutcome, GatewayError> {
         let ingress = ingress.into();
-        let admission_hook = self.inference_admission.clone();
+        let admission_hook = self.inference_admission().cloned();
         let admission_ticket = if let Some(hook) = admission_hook.as_ref() {
             hook.submit(
                 &ingress.context().clone(),

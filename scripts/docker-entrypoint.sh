@@ -241,13 +241,17 @@ sync_shared() {
   if [ ! -x "$GW_CLI" ] && [ -x "$IMAGE_BIN/kin-gateway" ]; then
     GW_CLI="$IMAGE_BIN/kin-gateway"
   fi
-  SEED_CRAG_OUT="$("$GW_CLI" seed-crag "$ROOT" /opt/vm2api/image-crag)"
-  printf '%s\n' "$SEED_CRAG_OUT"
-  case "$SEED_CRAG_OUT" in
-    *'"changed":true'*|*'"seeded":true'*|*'"upgraded":true'*|*'"store_changed":true'*)
-      WRAP_CHANGED=1
-      ;;
-  esac
+  if [ -d /opt/vm2api/image-crag/kernels/v2 ]; then
+    SEED_CRAG_OUT="$("$GW_CLI" seed-crag "$ROOT" /opt/vm2api/image-crag)"
+    printf '%s\n' "$SEED_CRAG_OUT"
+    case "$SEED_CRAG_OUT" in
+      *'"changed":true'*|*'"seeded":true'*|*'"upgraded":true'*|*'"store_changed":true'*)
+        WRAP_CHANGED=1
+        ;;
+    esac
+  else
+    printf '%s\n' '{"crag":"skipped","reason":"image CRAG payload unavailable"}'
+  fi
 }
 
 WRAP_CHANGED=0
@@ -270,10 +274,10 @@ else
       GW_CLI="$IMAGE_BIN/kin-gateway"
     fi
   fi
-  if [ -x "$GW_CLI" ]; then
+  if [ -x "$GW_CLI" ] && [ "${VM2API_SKIP_OS_PULL:-0}" != "1" ]; then
     # 只拉预构建客体镜像；拉不到不阻塞启动，建槽时再兜底构建。
     "$GW_CLI" pull-os --pull-only ubuntu || true
-  elif [ -f /opt/vm2api/docker/kin-os/build.mjs ]; then
+  elif [ -f /opt/vm2api/docker/kin-os/build.mjs ] && [ "${VM2API_SKIP_OS_PULL:-0}" != "1" ]; then
     # 只拉预构建客体镜像；拉不到不阻塞启动，建槽时再兜底构建。
     node /opt/vm2api/docker/kin-os/build.mjs --pull-only ubuntu || true
   fi
