@@ -4,7 +4,7 @@ import { Badge } from '@/components/ui/badge'
 import { meQueryOptions } from '@/features/auth/queries'
 
 /**
- * Rendered inside AuthenticatedLayout when vm2api runs in `afo` backend mode.
+ * Rendered inside AuthenticatedLayout when CLIProxyApi runs in `afo` backend mode.
  * Completely hidden in default `standalone` mode.
  */
 export function BackendModeBanner() {
@@ -27,7 +27,7 @@ export function BackendModeBanner() {
         AFO 协同后端模式
       </span>
       <span className='text-muted-foreground'>
-        主业务管理与供应商操作位于 AFO 面板；当前 vm2api
+        主业务管理与供应商操作位于 AFO 面板；当前 CLIProxyApi
         提供全局槽位视图与底层设施观测。
       </span>
       <Badge

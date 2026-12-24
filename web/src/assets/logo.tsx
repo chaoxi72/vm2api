@@ -11,7 +11,7 @@ export function Logo({ className, ...props }: SVGProps<SVGSVGElement>) {
       className={cn('size-6', className)}
       {...props}
     >
-      <title>vm2api</title>
+      <title>CLIProxyApi</title>
       <defs>
         <filter id='vm2api-glow' x='-30%' y='-30%' width='160%' height='160%'>
           <feGaussianBlur in='SourceGraphic' stdDeviation='2' result='blur' />

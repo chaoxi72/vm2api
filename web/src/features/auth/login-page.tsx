@@ -44,7 +44,7 @@ export function LoginPage() {
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.title = `${needsCode ? '两步验证' : '登录'} · vm2api`
+      document.title = `${needsCode ? '两步验证' : '登录'} · CLIProxyApi`
     }
   }, [needsCode])
 
@@ -164,7 +164,7 @@ export function LoginPage() {
           <span className='grid size-7 place-items-center rounded-lg bg-foreground text-background transition-transform duration-300 group-hover:scale-105'>
             <Logo aria-hidden className='size-4' />
           </span>
-          <span className='text-sm font-semibold tracking-tight'>vm2api</span>
+          <span className='text-sm font-semibold tracking-tight'>CLIProxyApi</span>
         </Link>
         <ThemeSwitch />
       </header>

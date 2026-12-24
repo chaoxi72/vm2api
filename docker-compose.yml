@@ -1,3 +1,4 @@
+name: cliproxyapi
 # 控制面容器 + PostgreSQL + Redis + 宿主机 Docker 管槽位。
 # 镜像直接拉取，不在用户机器上构建；仓库目录不再限定 /opt/vm2api：
 # 槽容器的 -v 源路径由控制面自省 `docker inspect vm2api` 的 Mounts 换算成宿主路径。
@@ -12,7 +13,7 @@
 services:
   postgres:
     image: ${VM2API_PG_IMAGE:-postgres:18-alpine}
-    container_name: ${VM2API_PG_CONTAINER_NAME:-vm2api-postgres}
+    container_name: ${VM2API_PG_CONTAINER_NAME:-cliproxyapi-postgres}
     restart: unless-stopped
     shm_size: ${PG_SHM_SIZE:-256mb}
     ports:
@@ -74,7 +75,7 @@ services:
 
   redis:
     image: ${VM2API_REDIS_IMAGE:-redis:8-alpine}
-    container_name: ${VM2API_REDIS_CONTAINER_NAME:-vm2api-redis}
+    container_name: ${VM2API_REDIS_CONTAINER_NAME:-cliproxyapi-redis}
     restart: unless-stopped
     ports:
       - "127.0.0.1:${VM2API_REDIS_PORT:-6379}:6379"
@@ -103,7 +104,7 @@ services:
   # 如连接外部单 Redis（设置非本机 REDIS_URL 且未显式指定 REDIS_STATE_URL/VM2API_REDIS_STATE_HOST），运行时会自动跳过本机回退；也可设 VM2API_REDIS_STATE_DISABLED=1 显式关闭
   redis-state:
     image: ${VM2API_REDIS_IMAGE:-redis:8-alpine}
-    container_name: ${VM2API_REDIS_STATE_CONTAINER_NAME:-vm2api-redis-state}
+    container_name: ${VM2API_REDIS_STATE_CONTAINER_NAME:-cliproxyapi-redis-state}
     restart: unless-stopped
     ports:
       - "127.0.0.1:${VM2API_REDIS_STATE_PORT:-6380}:6379"
@@ -128,7 +129,7 @@ services:
 
   vm2api:
     image: ${VM2API_IMAGE:-ghcr.io/dofastted/vm2api}:${VM2API_IMAGE_TAG:-latest}
-    container_name: ${VM2API_CONTAINER_NAME:-vm2api}
+    container_name: ${VM2API_CONTAINER_NAME:-cliproxyapi}
     restart: unless-stopped
     init: true
     # Standalone graceful shutdown budget: up to 25s in-flight drain + 9s two-phase
@@ -198,7 +199,7 @@ services:
       VM2API_REDIS_STATE_DISABLED: ${VM2API_REDIS_STATE_DISABLED:-0}
       VM2API_REDIS_DISABLED: ${VM2API_REDIS_DISABLED:-0}
       # 自省容器名；VM2API_HOST_ROOT 可显式覆盖宿主安装目录。
-      VM2API_CONTAINER_NAME: ${VM2API_CONTAINER_NAME:-vm2api}
+      VM2API_CONTAINER_NAME: ${VM2API_CONTAINER_NAME:-cliproxyapi}
       VM2API_HOST_ROOT: ${VM2API_HOST_ROOT:-}
       HOST: 0.0.0.0
       PORT: ${PORT:-8787}
@@ -221,6 +222,10 @@ services:
 
 volumes:
   postgres_data:
+    name: vm2api_postgres_data
   redis_data:
+    name: vm2api_redis_data
   redis_state_data:
+    name: vm2api_redis_state_data
   vm2api_data:
+    name: vm2api_vm2api_data

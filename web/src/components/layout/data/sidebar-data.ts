@@ -138,7 +138,7 @@ export const sidebarData: SidebarData = {
   },
   teams: [
     {
-      name: 'vm2api',
+      name: 'CLIProxyApi',
       logo: LayoutDashboard,
       plan: 'Console API',
     },
