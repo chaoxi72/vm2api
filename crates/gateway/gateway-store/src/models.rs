@@ -563,6 +563,16 @@ impl ApiKeyAuthRecord {
             );
         }
 
+        // Regular users whose API key has `permission_tier = "platform"` are granted access
+        // to shared platform accounts/pools (further constrained by allowed_pool_ids and
+        // allowed_models), while staying isolated from other tenants' private owned accounts.
+        if tier.eq_ignore_ascii_case("platform") {
+            return (
+                Some(CompactString::const_new(PLATFORM_OWNER_SENTINEL)),
+                true,
+            );
+        }
+
         (
             Some(CompactString::from(uid)),
             strict_override.unwrap_or(default_strict),
@@ -1664,16 +1674,28 @@ mod tests {
             (Some(CompactString::const_new("usr_tenant_42")), true)
         );
 
-        // 5. Regular user key -> user's own tenant scope
-        let user_key = ApiKeyAuthRecord {
-            id: CompactString::const_new("ak_user"),
+        // 5. Regular user key with permission_tier=platform -> shared platform scope;
+        //    regular user key with permission_tier=tenant -> user's own tenant scope.
+        let user_platform_key = ApiKeyAuthRecord {
+            id: CompactString::const_new("ak_user_platform"),
             owner_id: Some(CompactString::const_new("usr_customer_7")),
             role: CompactString::const_new("user"),
             tier_policy: Some(json!({ "permission_tier": "platform" })),
             ..Default::default()
         };
         assert_eq!(
-            user_key.resolve_scheduler_owner_scope(false),
+            user_platform_key.resolve_scheduler_owner_scope(false),
+            (Some(CompactString::const_new("__platform__")), true)
+        );
+        let user_tenant_key = ApiKeyAuthRecord {
+            id: CompactString::const_new("ak_user_tenant"),
+            owner_id: Some(CompactString::const_new("usr_customer_7")),
+            role: CompactString::const_new("user"),
+            tier_policy: Some(json!({ "permission_tier": "tenant" })),
+            ..Default::default()
+        };
+        assert_eq!(
+            user_tenant_key.resolve_scheduler_owner_scope(false),
             (Some(CompactString::const_new("usr_customer_7")), true)
         );
     }
