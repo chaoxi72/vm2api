@@ -354,9 +354,10 @@ mod tests {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let req_str = String::from_utf8_lossy(&buf[..n]);
                 if req_str.contains("Bearer at-fresh-after-401") {
+                    // Deliberately omit Content-Type to mirror real chatgpt.com/backend-api/codex/responses.
                     let sse = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_oss_1\",\"status\":\"completed\"}}\n\n";
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nx-codex-primary-used-percent: 12\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                        "HTTP/1.1 200 OK\r\nx-codex-primary-used-percent: 12\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
                         sse.len()
                     );
                     let _ = sock.write_all(resp.as_bytes()).await;
@@ -438,6 +439,13 @@ mod tests {
             .await
             .expect("responses dispatch must refresh on 401 and succeed");
         assert_eq!(reply.status, http::StatusCode::OK);
+        assert_eq!(
+            reply
+                .headers
+                .get(http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("text/event-stream; charset=utf-8")
+        );
         assert_eq!(
             reply
                 .headers

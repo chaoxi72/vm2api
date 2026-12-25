@@ -301,6 +301,14 @@ pub async fn dispatch_codex_responses(
             out_headers.append(name.clone(), value.clone());
         }
     }
+    // Real chatgpt.com/backend-api/codex/responses omits Content-Type on HTTP/2 200 SSE streams;
+    // gateway-upstream checks Content-Type for `text/event-stream` to engage the SSE framer.
+    if status.is_success() && !out_headers.contains_key(http::header::CONTENT_TYPE) {
+        out_headers.insert(
+            http::header::CONTENT_TYPE,
+            HeaderValue::from_static("text/event-stream; charset=utf-8"),
+        );
+    }
     out_headers.insert(
         HeaderName::from_static("x-kin-upstream-sent"),
         HeaderValue::from_static("1"),
