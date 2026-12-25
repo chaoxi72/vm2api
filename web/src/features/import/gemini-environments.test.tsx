@@ -2133,7 +2133,7 @@ test('ImportPage on /import?tab=gemini does not fetch /api/panel/dashboard or mo
       </QueryClientProvider>
     )
     // Gemini tab is retired in CLIProxyApi; /import always renders CodexQuickImport directly.
-    expect(geminiHtml).toContain('存入 Codex OAuth 账号')
+    expect(geminiHtml).toContain('添加 Codex OAuth 账号')
     expect(geminiHtml).not.toContain('Gemini 宿主环境')
     expect(geminiHtml).not.toContain('导入备份包')
 
@@ -2160,7 +2160,7 @@ test('ImportPage on /import?tab=gemini does not fetch /api/panel/dashboard or mo
     )
     expect(dashboardQueries().length).toBeGreaterThanOrEqual(1)
     expect(dashboardQueries()[0]?.enabled).toBe(true)
-    expect(onboardHtml).toContain('存入 Codex OAuth 账号')
+    expect(onboardHtml).toContain('添加 Codex OAuth 账号')
     expect(onboardHtml).not.toContain('导入备份包')
     expect(onboardHtml).not.toContain('虚拟机包 JSON')
   } finally {
