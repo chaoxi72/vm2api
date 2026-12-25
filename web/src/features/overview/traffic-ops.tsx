@@ -35,23 +35,35 @@ const TONE_TEXT: Record<OpsTone, string> = {
   neutral: '',
 }
 
-const MODEL_FAMILIES = [
-  { id: 'opus', label: 'Opus' },
-  { id: 'sonnet', label: 'Sonnet' },
-  { id: 'haiku', label: 'Haiku' },
-  { id: 'fable', label: 'Fable' },
+const CODEX_MODEL_FAMILIES = [
+  { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' },
+  { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
+  { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
+  { id: 'gpt-5-codex', label: 'GPT-5 / Codex' },
 ] as const
 
-function modelFamilyOf(id: string | undefined): string {
-  const s = String(id || '').toLowerCase()
-  if (s.includes('haiku')) return 'haiku'
-  if (s.includes('opus')) return 'opus'
-  if (s.includes('fable') || s.includes('mythos')) return 'fable'
-  if (s.includes('sonnet')) return 'sonnet'
-  return 'other'
+function modelFamilyOf(
+  id: string | undefined
+): { id: string; label: string } | null {
+  const raw = String(id || '').trim()
+  if (!raw) return null
+  const s = raw.toLowerCase()
+  if (s.includes('astra') || s.includes('gpt-6.3')) {
+    return { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra' }
+  }
+  if (s.includes('sol') || s.includes('gpt-6.2')) {
+    return { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }
+  }
+  if (s.includes('luna') || s.includes('gpt-6')) {
+    return { id: 'gpt-6-luna', label: 'GPT-6 Luna' }
+  }
+  if (s.includes('gpt-5') || s.includes('codex')) {
+    return { id: 'gpt-5-codex', label: 'GPT-5 / Codex' }
+  }
+  return { id: s, label: raw }
 }
 
-/** 按模型家族聚合 `by_model`。对齐 index.html 的 `opsModelFamilyRows`。 */
+/** 按 Codex / GPT 模型聚合 `by_model`，兼容后续新增模型。 */
 function opsModelFamilyRows(byModel: OpsModelRow[]): {
   model: string
   requests: number
@@ -59,6 +71,7 @@ function opsModelFamilyRows(byModel: OpsModelRow[]): {
   avg_first_token_ms: number | null
   avg_duration_ms: number | null
 }[] {
+  const order: { id: string; label: string }[] = [...CODEX_MODEL_FAMILIES]
   const bag: Record<
     string,
     {
@@ -70,15 +83,26 @@ function opsModelFamilyRows(byModel: OpsModelRow[]): {
       durN: number
     }
   > = Object.fromEntries(
-    MODEL_FAMILIES.map((f) => [
+    CODEX_MODEL_FAMILIES.map((f) => [
       f.id,
       { requests: 0, errors: 0, ttftSum: 0, ttftN: 0, durSum: 0, durN: 0 },
     ])
   )
   for (const row of byModel || []) {
-    const key = modelFamilyOf(row.model)
-    const b = bag[key]
-    if (!b) continue
+    const fam = modelFamilyOf(row.model)
+    if (!fam) continue
+    if (!bag[fam.id]) {
+      bag[fam.id] = {
+        requests: 0,
+        errors: 0,
+        ttftSum: 0,
+        ttftN: 0,
+        durSum: 0,
+        durN: 0,
+      }
+      order.push(fam)
+    }
+    const b = bag[fam.id]
     const n = Number(row.requests || 0)
     b.requests += n
     b.errors += Number(row.errors || 0)
@@ -93,7 +117,7 @@ function opsModelFamilyRows(byModel: OpsModelRow[]): {
       b.durN += samples
     }
   }
-  return MODEL_FAMILIES.map((f) => {
+  return order.map((f) => {
     const b = bag[f.id]
     return {
       model: f.label,

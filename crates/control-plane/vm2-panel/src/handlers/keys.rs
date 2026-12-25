@@ -875,7 +875,12 @@ fn json_text(v: &[String]) -> String {
 /// `normalizePanelApiKeyInput(body, req)`.
 fn normalize_panel_api_key_input(body: &Value, auth: &AuthContext, admin: bool) -> Value {
     let mut n = body.as_object().cloned().unwrap_or_default();
-    let user_id = if is_master_req(auth) {
+    let target_user_id = admin
+        .then(|| normalize_owner_id(get(body, "user_id")))
+        .flatten();
+    let user_id = if let Some(target) = target_user_id {
+        json!(target)
+    } else if is_master_req(auth) {
         Value::Null
     } else {
         json!(normalize_owner_id(

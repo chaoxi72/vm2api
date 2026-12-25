@@ -58,7 +58,6 @@ import { routingQueryOptions } from '@/features/settings/queries'
 import {
   createSchedulerPool,
   deleteSchedulerPool,
-  resetDefaultPromptPools,
   updateSchedulerPool,
 } from './api'
 import {
@@ -117,7 +116,6 @@ export function PoolsListPage() {
   const [createOpen, setCreateOpen] = useState(false)
   const [editing, setEditing] = useState<SchedulerPool | null>(null)
   const [deleting, setDeleting] = useState<SchedulerPool | null>(null)
-  const [resetConfirmOpen, setResetConfirmOpen] = useState(false)
 
   const refresh = () => qc.invalidateQueries({ queryKey: SCHEDULER_POOLS_KEY })
 
@@ -167,18 +165,6 @@ export function PoolsListPage() {
     onSuccess: async () => {
       toast.success(`已删除分组池「${deleting?.name || ''}」`)
       setDeleting(null)
-      await refresh()
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
-
-  const resetPresetsMut = useMutation({
-    mutationFn: () => resetDefaultPromptPools(),
-    onSuccess: async (res) => {
-      toast.success(
-        `默认提示词池已恢复（新增 ${res?.created_count ?? 0}，重置 ${res?.reset_count ?? 0}）`
-      )
-      setResetConfirmOpen(false)
       await refresh()
     },
     onError: (err: Error) => toast.error(err.message),
@@ -278,7 +264,7 @@ export function PoolsListPage() {
   return (
     <PageHeader
       title={VIEW_TITLES.pools}
-      description='全 Provider 分组池与调度中心工作台：按套餐/角色编排节点权重等级、双级粘性与 Anthropic 池级 System Prompt 隔离。'
+      description='自由配置账号分组池（如首选满血池、降级可用池、个人专享池）：池角色选「降级」可让降智账号继续消费额度，同时保持其他池的满血隔离。'
       fluid
       extra={
         <div className='flex flex-wrap items-center gap-2'>
@@ -290,15 +276,6 @@ export function PoolsListPage() {
           >
             <RefreshCw className='size-3.5' aria-hidden='true' />
             刷新
-          </Button>
-          <Button
-            variant='destructive-outline'
-            size='sm'
-            onClick={() => setResetConfirmOpen(true)}
-            disabled={resetPresetsMut.isPending}
-          >
-            <RotateCcw className='size-3.5' aria-hidden='true' />
-            恢复默认提示词池
           </Button>
           <Button size='sm' onClick={() => setCreateOpen(true)}>
             <Plus className='size-4' />
@@ -374,12 +351,18 @@ export function PoolsListPage() {
           </div>
         </section>
 
-        {/* 三主池二态汇总条 */}
+        {/* 平台池二态汇总条（空平台自动隐藏，保持 OpenAI / Codex 简洁） */}
         <section
           aria-label='三主池二态汇总'
           className='mb-4 flex flex-wrap items-center gap-2 text-xs text-muted-foreground'
         >
-          {(['anthropic', 'openai', 'google'] as const).map((key) => {
+          {(['openai', 'anthropic', 'google'] as const)
+            .filter((key) => {
+              if (key === 'openai') return true
+              const stat = overview.byMainPool[key]
+              return stat.available > 0 || stat.unavailable > 0
+            })
+            .map((key) => {
             const stat = overview.byMainPool[key]
             const active = providerFilter === key
             return (
@@ -826,7 +809,10 @@ export function PoolsListPage() {
 
       <PoolFormDialog
         mode='create'
-        defaultOverrides={createStickyDefaults}
+        defaultOverrides={{
+          ...createStickyDefaults,
+          provider_scope: 'openai',
+        }}
         open={createOpen}
         onOpenChange={setCreateOpen}
         pending={createMut.isPending}
@@ -883,18 +869,6 @@ export function PoolsListPage() {
         handleConfirm={() => {
           if (deleting) deleteMut.mutate(deleting.id)
         }}
-      />
-
-      <ConfirmDialog
-        open={resetConfirmOpen}
-        onOpenChange={setResetConfirmOpen}
-        title='恢复默认提示词池'
-        desc='将按默认模板恢复官方最简提示词池、完整官方提示词池与零注入池；已有成员、模型白名单、遮蔽开关与密钥绑定均保留。'
-        confirmText='恢复默认提示词池'
-        cancelBtnText='取消'
-        destructive
-        isLoading={resetPresetsMut.isPending}
-        handleConfirm={() => resetPresetsMut.mutate()}
       />
     </PageHeader>
   )

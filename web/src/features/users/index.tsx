@@ -1,13 +1,15 @@
-import { useCallback, useId, useRef, useState } from 'react'
+import { useCallback, useId, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { VIEW_TITLES } from '@/config/nav'
 import type { PanelRole } from '@/types/panel-auth'
+import type { ApiKeyItem } from '@/types/panel-keys'
 import type { PanelUser } from '@/types/panel-users'
-import { KeyRound, Pencil, Plus, ShieldOff, Trash2 } from 'lucide-react'
+import { Copy, KeyRound, Pencil, Plus, ShieldOff, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api, resetUserTwoFactorRequest } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { fmtAgo } from '@/lib/format'
 import { consumeSubmitEnter } from '@/lib/submit-enter'
 import { cn } from '@/lib/utils'
@@ -56,7 +58,10 @@ import { PageHeader } from '@/components/page-header'
 import { TableSkeleton } from '@/components/page-skeletons'
 import { PasswordInput } from '@/components/password-input'
 import { QueryGate } from '@/components/query-gate'
+import { apiKeysQueryOptions } from '@/features/keys/queries'
+import { schedulerPoolsQueryOptions } from '@/features/pools/queries'
 import { usersQueryOptions } from '@/features/users/queries'
+import { UserAccessDialog } from '@/features/users/user-access-dialog'
 import { roleLabel, selectableRoles } from '@/features/users/role-options'
 import {
   CONCURRENCY_DEFAULT,
@@ -156,9 +161,33 @@ export function UsersPage({
   const vmPage = userVmPageOf(search)
   const me = useAuthStore((s) => s.me)
   const q = useQuery(usersQueryOptions())
+  const keysQ = useQuery(apiKeysQueryOptions())
+  const poolsQ = useQuery(schedulerPoolsQueryOptions())
   const items = q.data?.items || []
+  const pools = useMemo(
+    () => (Array.isArray(poolsQ.data) ? poolsQ.data : []),
+    [poolsQ.data]
+  )
+  const poolNameById = useMemo(
+    () => new Map(pools.map((p) => [p.id, p.name])),
+    [pools]
+  )
+  const keyByUserId = useMemo(() => {
+    const map = new Map<string, ApiKeyItem>()
+    const keyList = Array.isArray(keysQ.data?.keys) ? keysQ.data.keys : []
+    for (const k of keyList) {
+      if (!k.user_id) continue
+      const prev = map.get(k.user_id)
+      if (!prev || (prev.status !== 'active' && k.status === 'active')) {
+        map.set(k.user_id, k)
+      }
+    }
+    return map
+  }, [keysQ.data?.keys])
   const [createOpen, setCreateOpen] = useState(false)
   const [edit, setEdit] = useState<PanelUser | null>(null)
+  const [accessTarget, setAccessTarget] = useState<PanelUser | null>(null)
+  const [copyingKeyFor, setCopyingKeyFor] = useState<string | null>(null)
   const [pwTarget, setPwTarget] = useState<PanelUser | null>(null)
   const [del, setDel] = useState<PanelUser | null>(null)
   const [delInput, setDelInput] = useState('')
@@ -167,7 +196,34 @@ export function UsersPage({
   const moreTriggerRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   const confirmReturnFocusRef = useRef<HTMLElement | null>(null)
   const refresh = () =>
-    qc.invalidateQueries({ queryKey: usersQueryOptions().queryKey })
+    Promise.all([
+      qc.invalidateQueries({ queryKey: usersQueryOptions().queryKey }),
+      qc.invalidateQueries({ queryKey: apiKeysQueryOptions().queryKey }),
+    ])
+
+  async function handleCopyUserKey(user: PanelUser, keyItem: ApiKeyItem | null) {
+    if (!keyItem) {
+      setAccessTarget(user)
+      toast.info('该用户尚未签发密钥，请在弹窗中配置权限后自动生成')
+      return
+    }
+    setCopyingKeyFor(user.id)
+    try {
+      const res = await api<{ key?: string; data?: { key?: string } }>(
+        `/api/panel/api-keys/${encodeURIComponent(keyItem.id)}/reveal`,
+        { method: 'POST', body: JSON.stringify({}) }
+      )
+      const plain = res.key || res.data?.key || ''
+      if (!plain) throw new Error('未能获取明文密钥，请在权限弹窗中轮换新 Key')
+      const ok = await copyText(plain)
+      if (ok) toast.success(`已复制 ${user.username} 的 API Key`)
+      else toast.error('复制失败，请手动复制')
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '读取密钥失败')
+    } finally {
+      setCopyingKeyFor(null)
+    }
+  }
 
   const resetTwoFa = useMutation({
     mutationFn: (id: string) => resetUserTwoFactorRequest(id),
@@ -230,8 +286,8 @@ export function UsersPage({
                     <TableHead>用户名</TableHead>
                     <TableHead>角色</TableHead>
                     <TableHead>状态</TableHead>
-                    <TableHead>两步验证</TableHead>
-                    <TableHead>自建配额</TableHead>
+                    <TableHead>绑定分组池</TableHead>
+                    <TableHead>允许模型</TableHead>
                     <TableHead>用户并发上限</TableHead>
                     <TableHead>最近登录</TableHead>
                     <TableHead className='text-end'>操作</TableHead>
@@ -250,6 +306,12 @@ export function UsersPage({
                   ) : null}
                   {items.map((u) => {
                     const isSelf = u.username === me?.user
+                    const uKey = keyByUserId.get(u.id) ?? null
+                    const strictPoolIds =
+                      uKey?.pool_binding_mode === 'strict_pool'
+                        ? uKey.allowed_pool_ids || []
+                        : []
+                    const allowedModels = uKey?.allowed_models || []
                     return (
                       <TableRow key={u.id}>
                         <TableCell data-m='head' className='font-medium'>
@@ -276,20 +338,51 @@ export function UsersPage({
                             <Badge variant='secondary'>启用</Badge>
                           )}
                         </TableCell>
-                        <TableCell data-label='两步验证'>
-                          {u.two_factor ? (
-                            <Badge variant='secondary'>已开启</Badge>
+                        <TableCell data-label='绑定分组池'>
+                          {strictPoolIds.length > 0 ? (
+                            <div className='flex flex-wrap gap-1'>
+                              {strictPoolIds.map((pid) => (
+                                <Badge
+                                  key={pid}
+                                  variant='outline'
+                                  className='text-[11px] font-normal'
+                                >
+                                  {poolNameById.get(pid) || pid}
+                                </Badge>
+                              ))}
+                            </div>
                           ) : (
                             <span className='text-xs text-muted-foreground'>
-                              未开启
+                              全部可用账号
                             </span>
                           )}
                         </TableCell>
-                        <TableCell
-                          data-label='自建配额'
-                          className='tabular-nums'
-                        >
-                          {u.vm_create_quota ?? 0}
+                        <TableCell data-label='允许模型'>
+                          {allowedModels.length > 0 ? (
+                            <div className='flex flex-wrap gap-1'>
+                              {allowedModels.slice(0, 3).map((m) => (
+                                <Badge
+                                  key={m}
+                                  variant='secondary'
+                                  className='font-mono text-[10px] font-normal'
+                                >
+                                  {m}
+                                </Badge>
+                              ))}
+                              {allowedModels.length > 3 ? (
+                                <Badge
+                                  variant='outline'
+                                  className='text-[10px] font-normal'
+                                >
+                                  +{allowedModels.length - 3}
+                                </Badge>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className='text-xs text-muted-foreground'>
+                              全部模型
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell
                           data-label='并发上限'
@@ -309,6 +402,28 @@ export function UsersPage({
                           className='text-end whitespace-nowrap'
                         >
                           <div className='inline-flex items-center justify-end gap-1'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              aria-label={`配置 ${u.username} 分组池与模型权限`}
+                              onClick={() => setAccessTarget(u)}
+                            >
+                              <SlidersHorizontal
+                                className='size-3.5'
+                                aria-hidden='true'
+                              />
+                              池与模型
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='ghost'
+                              loading={copyingKeyFor === u.id}
+                              aria-label={`复制 ${u.username} 的 API Key`}
+                              onClick={() => void handleCopyUserKey(u, uKey)}
+                            >
+                              <Copy className='size-3.5' aria-hidden='true' />
+                              {uKey ? '复制 Key' : '签发 Key'}
+                            </Button>
                             <Button
                               size='sm'
                               variant='ghost'
@@ -406,6 +521,17 @@ export function UsersPage({
         onOpenChange={setCreateOpen}
         onDone={refresh}
       />
+      {accessTarget ? (
+        <UserAccessDialog
+          open={true}
+          onOpenChange={(open) => {
+            if (!open) setAccessTarget(null)
+          }}
+          user={accessTarget}
+          userKey={keyByUserId.get(accessTarget.id) ?? null}
+          pools={pools}
+        />
+      ) : null}
       <EditUserDialog
         user={edit}
         isSelf={!!edit && edit.username === me?.user}

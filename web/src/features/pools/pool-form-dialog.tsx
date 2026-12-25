@@ -599,17 +599,28 @@ export function PoolFormDialog({
                   onValueChange={handleProviderChange}
                 />
 
-                <SelectField
-                  id='pool-form-role'
-                  label='池角色'
-                  value={draft.pool_role}
-                  disabled={pending}
-                  options={ROLES}
-                  labels={POOL_ROLE_LABELS}
-                  onValueChange={(pool_role) =>
-                    setDraft((prev) => ({ ...prev, pool_role }))
-                  }
-                />
+                <div className='space-y-1.5'>
+                  <SelectField
+                    id='pool-form-role'
+                    label='池角色'
+                    value={draft.pool_role}
+                    disabled={pending}
+                    options={ROLES}
+                    labels={POOL_ROLE_LABELS}
+                    onValueChange={(pool_role) =>
+                      setDraft((prev) => ({ ...prev, pool_role }))
+                    }
+                  />
+                  {draft.pool_role === 'downgrade' ? (
+                    <p className='text-[11px] text-muted-foreground'>
+                      降级池会自动放行被标记降智的 Codex 账号继续消费额度；首选/标准/专享池在开启降智拦截时仅调度满血账号。
+                    </p>
+                  ) : draft.pool_role === 'dedicated' ? (
+                    <p className='text-[11px] text-muted-foreground'>
+                      专享池适合把单个或少量指定账号独享分配给特定用户使用。
+                    </p>
+                  ) : null}
+                </div>
 
                 <SelectField
                   id='pool-form-jev'
@@ -752,6 +763,21 @@ export function PoolFormDialog({
                             ) : null}
                           </span>
                           <span className='flex shrink-0 items-center gap-1.5'>
+                            {c.openai_degraded ? (
+                              <Badge
+                                variant='outline'
+                                className='border-amber-500/40 bg-amber-500/10 px-1.5 py-0 text-[10px] text-amber-600 dark:text-amber-400'
+                              >
+                                已降智
+                              </Badge>
+                            ) : c.runtime_kind === 'codex' ? (
+                              <Badge
+                                variant='outline'
+                                className='border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0 text-[10px] text-emerald-600 dark:text-emerald-400'
+                              >
+                                正常
+                              </Badge>
+                            ) : null}
                             <Badge
                               variant='outline'
                               className='px-1.5 py-0 text-[10px]'

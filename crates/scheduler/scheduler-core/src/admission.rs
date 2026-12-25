@@ -1642,7 +1642,7 @@ pub fn classify_node_with_state(
     }
 
     // 2a2. OpenAI Codex degraded-model restriction (`openai-degraded` plugin).
-    if st_opt.is_some_and(|st| openai_degraded_blocks(node, st, req_opt)) {
+    if st_opt.is_some_and(|st| openai_degraded_blocks(pool, node, st, req_opt)) {
         cls.push_restrict(RestrictReason::OpenaiDegraded);
         cls.restricted_band = cls.restricted_band.max(2);
         cls.dispatchable_now = false;
@@ -2020,12 +2020,17 @@ pub fn classify_node_with_state(
 /// The gateway routes image-model bridges through `openai.images` too. Image inputs and
 /// tool declarations on ordinary conversations keep their original protocol.
 pub(crate) fn openai_degraded_blocks(
+    pool: &PoolConfig,
     node: &BackendNodeConfig,
     st: &NodeMutable,
     req: Option<&AcquireRequest>,
 ) -> bool {
+    // Accounts explicitly placed into a `downgrade` pool ("降智可用池") remain dispatchable
+    // so degraded quota is still usable for that tier while `primary`/`standard`/`dedicated`
+    // pools stay protected from degraded accounts.
     node.node_type == NodeType::CodexVm
         && st.openai_degraded_restricted
+        && pool.pool_role != PoolRole::Downgrade
         && !req.is_some_and(|r| r.is_admin_diagnostic || r.protocol == "openai.images")
 }
 
@@ -4284,6 +4289,30 @@ mod api_endpoint_protocol_tests {
                 && e.reason == ExcludeReason::NotSchedulable
                 && e.detail == "openai_degraded"
         }));
+
+        // 2a. The exact same degraded account IS dispatchable inside an explicit `downgrade` pool
+        // ("降智可用池"), so degraded quota stays usable without polluting VIP/primary pools.
+        let mut deg_pool = pool.clone();
+        deg_pool.id = CompactString::const_new("pool-downgrade");
+        deg_pool.name = "Degraded Pool".into();
+        deg_pool.pool_role = PoolRole::Downgrade;
+        let deg_snap = IndexedSnapshot::from_config(ConfigSnapshot {
+            config_version: 2,
+            pools: vec![deg_pool.clone()],
+            nodes: vec![node.clone()],
+            ..Default::default()
+        });
+        let mut deg_req = acq_req("gpt-6.2-sol", ModelFamily::Openai, "openai.responses");
+        deg_req.origin_pool_id = deg_pool.id.clone();
+        deg_req.api_key_scope.default_pool_id = Some(deg_pool.id.clone());
+        deg_req.api_key_scope.allowed_pool_ids = vec![deg_pool.id.clone()];
+        let (adm_deg_pool, excl_deg_pool) =
+            filter_members(&deg_snap, &deg_snap.raw.pools[0], &deg_req, &nodes, now);
+        assert_eq!(
+            adm_deg_pool.len(),
+            1,
+            "downgrade pool must admit degraded Codex account: excluded={excl_deg_pool:?}"
+        );
 
         // 2b. Images are eligible without a node pin. Resource scope still limits access.
         let mut regular_img_req = regular_req.clone();

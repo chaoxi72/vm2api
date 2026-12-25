@@ -100,6 +100,7 @@ export type CandidateNode = {
   quota_5h_pct: number | null
   quota_7d_pct: number | null
   healthy: boolean
+  openai_degraded?: boolean
   cooldown_until_ms: number | null
   cooldown_reason: string | null
 }
@@ -168,6 +169,11 @@ export function buildCandidates(
         vm.schedulable !== false &&
         vm.schedule_state !== 'unschedulable' &&
         vm.schedule_state !== 'off',
+      openai_degraded:
+        codex &&
+        (vm.openai_degradation?.status === 'degraded' ||
+          vm.openai_degradation?.restricted === true ||
+          vm.openai_degradation?.last_probe_result === 'degraded'),
       cooldown_until_ms: vm.cooldown_until ?? vm.restriction_until ?? null,
       cooldown_reason: vm.cooldown_reason ?? vm.restriction_text ?? null,
     })

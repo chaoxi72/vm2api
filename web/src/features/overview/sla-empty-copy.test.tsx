@@ -30,15 +30,18 @@ describe('overview SLA empty wording', () => {
     expect(html).not.toContain('所选时段无请求')
   })
 
-  it('renders model family table with semantic table, scope=col headers, and keyboard-scrollable region', () => {
+  it('renders GPT / Codex model family table with semantic table, scope=col headers, and keyboard-scrollable region', () => {
     const html = renderToStaticMarkup(
       <TrafficOps
         showModels
         ops={{
-          requests: 3,
-          success: 3,
+          requests: 4,
+          success: 4,
           errors: 0,
-          by_model: [{ model: 'claude-sonnet-4-6', requests: 3, errors: 0 }],
+          by_model: [
+            { model: 'gpt-6.2-sol', requests: 3, errors: 0 },
+            { model: 'o4-mini', requests: 1, errors: 0 },
+          ],
         }}
       />
     )
@@ -46,6 +49,13 @@ describe('overview SLA empty wording', () => {
     expect(html).toContain('<th scope="col"')
     expect(html).toContain('role="region"')
     expect(html).toContain('tabindex="0"')
-    expect(html).toContain('Sonnet')
+    expect(html).toContain('GPT-6.3 Astra')
+    expect(html).toContain('GPT-6.2 Sol')
+    expect(html).toContain('GPT-6 Luna')
+    expect(html).toContain('GPT-5 / Codex')
+    expect(html).toContain('o4-mini')
+    expect(html).not.toContain('Opus')
+    expect(html).not.toContain('Sonnet')
+    expect(html).not.toContain('Haiku')
   })
 })

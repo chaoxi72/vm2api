@@ -38,10 +38,10 @@ const ALL_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: '接入与系统',
+    title: '权限与系统',
     items: [
       { title: '接入与密钥', url: '/keys', icon: KeyRound },
-      { title: '用户', url: '/users', icon: Users },
+      { title: '用户与权限', url: '/users', icon: Users },
       { title: '设置', url: '/settings', icon: Settings },
     ],
   },
@@ -92,7 +92,18 @@ export function visibleNavGroups(
     | undefined
 ): NavGroup[] {
   if (!me) return []
-  return navGroupsFor(normalizeMeViews(me.role, me.views))
+  const groups = navGroupsFor(normalizeMeViews(me.role, me.views))
+  // 管理员已将用户、池绑定、模型白名单与密钥统一整合到「用户与权限」，侧栏隐藏冗余的「接入与密钥」；
+  // 普通用户登录仍保留「接入与密钥」自助取 Key（/keys 路由依然可直接访问）。
+  if (me.role === 'admin') {
+    return groups
+      .map((group) => ({
+        ...group,
+        items: group.items.filter((item) => item.url !== '/keys'),
+      }))
+      .filter((group) => group.items.length > 0)
+  }
+  return groups
 }
 
 /**

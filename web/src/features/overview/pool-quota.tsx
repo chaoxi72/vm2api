@@ -3,6 +3,7 @@ import type { Vm } from '@/types/panel-vm'
 import { statusColorForPct } from '@/lib/fable-status'
 import { fmtCountdown, fmtUsd } from '@/lib/format'
 import { poolQuota, type PoolWindow } from '@/lib/pool-quota'
+import { isCodexVm } from '@/lib/vm-kind'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { useNow } from '@/hooks/use-now'
 import {
@@ -291,6 +292,10 @@ function WindowCell({
  */
 export function PoolQuota({ vms }: { vms: Vm[] }) {
   const { windows, eligible, withToken } = poolQuota(vms)
+  const hasCodexOnly = vms.length > 0 && vms.every((v) => isCodexVm(v))
+  const visibleWindows = hasCodexOnly
+    ? windows.filter((w) => w.key !== 'fable' || w.capacity > 0)
+    : windows
   const now = useNow()
   // 首帧后再放开高度，让分段条从 0 涨到实际用量；数据刷新时同一 transition 平滑跟随。
   const [live, setLive] = useState(false)
@@ -303,8 +308,14 @@ export function PoolQuota({ vms }: { vms: Vm[] }) {
       title='号池额度'
       meta={`${eligible} 张有效凭证 / 共 ${withToken} · 无效与 revoke 不计`}
     >
-      <div className='grid gap-px bg-border/60 sm:grid-cols-3'>
-        {windows.map((w) => (
+      <div
+        className={
+          visibleWindows.length === 2
+            ? 'grid gap-px bg-border/60 sm:grid-cols-2'
+            : 'grid gap-px bg-border/60 sm:grid-cols-3'
+        }
+      >
+        {visibleWindows.map((w) => (
           <WindowCell key={w.key} win={w} live={live} now={now} />
         ))}
       </div>
