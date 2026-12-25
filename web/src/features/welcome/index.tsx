@@ -33,7 +33,7 @@ export function WelcomePage() {
 
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.title = '欢迎 · vm2api'
+      document.title = '欢迎 · CLIProxyApi'
     }
   }, [])
 

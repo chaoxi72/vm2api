@@ -10,6 +10,8 @@ src/data/
 legacy/node/src/captures/
 legacy/node/src/data/
 /data/
+/store/
+/share/codex/
 vms/
 hypervisor/*.env
 **/*.key

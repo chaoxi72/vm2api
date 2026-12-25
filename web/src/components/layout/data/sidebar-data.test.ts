@@ -41,8 +41,8 @@ describe('sidebar permissions', () => {
     expect(homePathFor(['overview', 'cluster', 'logs', 'vm'])).toBe('/overview')
     expect(homePathFor(['vm', 'proxies', 'keys', 'logs'])).toBe('/vm')
     expect(homePathFor(['keys', 'logs'])).toBe('/logs')
-    expect(homePathFor(['billing'])).toBe('/welcome')
-    expect(homePathFor([])).toBe('/welcome')
+    expect(homePathFor(['billing'])).toBe('/billing')
+    expect(homePathFor([])).toBe('/login')
   })
 
   it('shows nothing until /me arrives and nothing for an unknown role', () => {
@@ -57,7 +57,7 @@ describe('sidebar permissions', () => {
       role: 'user',
       views: ['/vm', 'keys'],
     }).flatMap((group) => group.items.map((item) => item.url))
-    expect(urls).toEqual(['/vm', '/lifecycles', '/keys'])
+    expect(urls).toEqual(['/vm', '/keys'])
     expect(visibleNavGroups({ role: 'admin', views: null })).toEqual(
       navGroupsFor(null)
     )

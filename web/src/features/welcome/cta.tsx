@@ -1,9 +1,7 @@
 import { Link } from '@tanstack/react-router'
-import { REPO_URL } from '@/config/repo'
 import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Reveal } from './reveal'
-import { docsHref } from './steps'
 
 export function WelcomeCta({ signedIn }: { signedIn: boolean }) {
   return (
@@ -51,20 +49,6 @@ export function WelcomeCta({ signedIn }: { signedIn: boolean }) {
               </Link>
             </Button>
           )}
-          <Button
-            asChild
-            variant='outline'
-            className='rounded-lg border-border/50 hover:border-border hover:bg-muted/50'
-          >
-            <a
-              href={docsHref('guide/install')}
-              target='_blank'
-              rel='noreferrer'
-            >
-              安装文档
-              <span className='sr-only'>（新窗口打开）</span>
-            </a>
-          </Button>
         </div>
       </Reveal>
     </section>
@@ -74,20 +58,9 @@ export function WelcomeCta({ signedIn }: { signedIn: boolean }) {
 export function WelcomeFooter() {
   return (
     <footer className='relative z-10 px-6 pb-10'>
-      <div className='mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 border-t border-border/40 pt-6 text-xs text-muted-foreground'>
-        <span className='font-medium text-foreground/80'>vm2api</span>
-        <span>
-          个人学习与非商用自建 ·{' '}
-          <a
-            href={REPO_URL}
-            target='_blank'
-            rel='noreferrer'
-            className='underline-offset-4 hover:text-foreground hover:underline'
-          >
-            GitHub
-            <span className='sr-only'>（新窗口打开）</span>
-          </a>
-        </span>
+      <div className='mx-auto flex max-w-6xl items-center justify-between border-t border-border/40 pt-6 text-xs text-muted-foreground'>
+        <span className='font-medium text-foreground/80'>CLIProxyApi</span>
+        <span>本地控制台</span>
       </div>
     </footer>
   )

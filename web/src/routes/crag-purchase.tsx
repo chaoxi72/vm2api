@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { CragDevicePurchasePage } from '@/features/billing/crag-shop'
+import { CragDisabledPage } from '@/features/billing/crag-disabled'
 
 export const Route = createFileRoute('/crag-purchase')({
-  component: CragDevicePurchasePage,
+  component: CragDisabledPage,
 })

@@ -1,7 +1,6 @@
 import { Link } from '@tanstack/react-router'
 import {
   ArrowRight,
-  ArrowUpRight,
   Boxes,
   Check,
   Circle,
@@ -18,7 +17,6 @@ import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { useOnboardingAction } from './queries'
 import {
-  docsHref,
   hasPanelView,
   isOnboardingStepId,
   STEP_META,
@@ -160,15 +158,6 @@ export function WelcomeChecklist({
                           </span>
                         </div>
                         <div className='ms-auto flex shrink-0 items-center gap-1'>
-                          <a
-                            href={docsHref(meta.docsPath)}
-                            target='_blank'
-                            rel='noreferrer'
-                            className='inline-flex h-8 items-center gap-1 rounded-lg px-2 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
-                          >
-                            文档
-                            <ArrowUpRight aria-hidden className='size-3' />
-                          </a>
                           {showPanel ? (
                             <Button
                               asChild

@@ -42,8 +42,8 @@ function AuthenticatedPending() {
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ context, location, preload }) => {
     if (!hasSession()) {
-      // Bare console entry is the public welcome; deep links go to the sign-in page.
-      if (location.pathname === '/') throw redirect({ to: '/welcome' })
+      // Bare console entry and all deep links go to the sign-in page.
+      if (location.pathname === '/') throw redirect({ to: '/login' })
       throw redirect({ to: '/login', search: { redirect: location.href } })
     }
     // 静态图表分包不含敏感数据，可在 ACL 校验（me）期间并行预热，不绕过任何接口权限检查。

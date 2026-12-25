@@ -86,8 +86,6 @@ export const ROUTE_VIEWS = {
   '/cluster': 'cluster',
   '/machines': 'machines',
   '/vm': 'vm',
-  // 账号生命周期是独立视图（admin / super / user，租户后端按归属隔离）。后端还没有单独
-  // 下发它，normalizeMeViews 让它跟随 `vm`；扩展可以按自己的角色收紧。
   '/lifecycles': 'lifecycles',
   '/import': 'import',
   '/pools': 'pools',
@@ -202,8 +200,6 @@ function viewIdsOf(views: unknown): string[] | undefined {
  * - 角色缺失或谁都不认识（`undefined`、空串、`guest`…）一律为空表（fail closed），
  *   后端给了什么 `views` 都不认；
  * - admin / super / user 缺 `views` 时保持 `undefined`（没有角色表的服务端，全部放行）；
- * - admin / super / user 有 `vm` 时补上 `lifecycles`：后端还没有单独下发账号生命周期视图，
- *   沿用它一直跟随 `vm` 的口径。
  */
 export function normalizeMeViews(
   role: unknown,
@@ -218,6 +214,5 @@ export function normalizeMeViews(
   }
   if (typeof role !== 'string' || !CORE_ROLES.includes(role)) return []
   if (ids == null) return undefined
-  if (ids.includes('vm') && !ids.includes('lifecycles')) ids.push('lifecycles')
   return ids
 }

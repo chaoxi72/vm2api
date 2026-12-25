@@ -347,7 +347,14 @@ async fn create(
         updated_at: Some(now),
     };
     match users.insert(&input).await {
-        Ok(Some(rec)) => Ok(rec),
+        Ok(Some(rec)) => {
+            // Every user receives one server-managed API key. The plaintext is retained only in
+            // the encrypted key material and is never included in the user response.
+            if let Err(error) = crate::handlers::keys::ensure_default_user_key(state, svc, &rec.id).await {
+                tracing::warn!(user_id = %rec.id, error = %error, "failed to provision default user API key");
+            }
+            Ok(rec)
+        }
         Ok(None) => Err(UserError::new("create_failed", "insert returned no row")),
         Err(e) if e.sqlstate() == Some("23505") => {
             Err(UserError::new("username_exists", "用户名已存在"))

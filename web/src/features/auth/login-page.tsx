@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { DOCS_URL } from '@/config/repo'
 import { Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Logo } from '@/assets/logo'
@@ -188,15 +187,7 @@ export function LoginPage() {
             <>
               <p className='mt-2 text-sm text-muted-foreground'>
                 第一次使用？看
-                <a
-                  href={`${DOCS_URL}guide/install`}
-                  target='_blank'
-                  rel='noreferrer'
-                  className='text-foreground underline underline-offset-4'
-                >
-                  安装文档
-                  <span className='sr-only'>（新窗口打开）</span>
-                </a>
+                <Link to='/welcome' className='text-foreground underline underline-offset-4'>返回欢迎页</Link>
                 ，或回到
                 <Link
                   to='/welcome'
@@ -206,12 +197,6 @@ export function LoginPage() {
                 </Link>
                 。
               </p>
-              <Link
-                to='/crag-purchase'
-                className='mt-3 inline-block text-sm underline underline-offset-4'
-              >
-                免登录购买 CRAG 订阅
-              </Link>
             </>
           )}
 

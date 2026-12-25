@@ -47,9 +47,10 @@ const BACKEND_VIEWS: ViewId[] = [
   'billing',
   'crag-subscription',
   'machines',
+  'lifecycles',
 ]
 // 前端独立出来、后端还没单独下发的视图：由 normalizeMeViews 跟随 `vm` 补上。
-const FRONTEND_VIEWS: ViewId[] = ['lifecycles']
+const FRONTEND_VIEWS: ViewId[] = []
 const PANEL_VIEWS: ViewId[] = [...BACKEND_VIEWS, ...FRONTEND_VIEWS]
 // `/me` 归一之后各角色的视图（后端视图 + 跟随 `vm` 的 lifecycles）。
 const ROLE_VIEWS: Record<'admin' | 'super' | 'user', ViewId[]> = {
@@ -64,17 +65,7 @@ const ROLE_VIEWS: Record<'admin' | 'super' | 'user', ViewId[]> = {
     'specs',
     'crag-subscription',
   ],
-  user: [
-    'vm',
-    'lifecycles',
-    'specs',
-    'proxies',
-    'keys',
-    'billing',
-    'logs',
-    'statistics',
-    'crag-subscription',
-  ],
+  user: ['vm', 'billing', 'logs', 'statistics', 'crag-subscription'],
 }
 
 const concrete = (path: string) =>
@@ -181,11 +172,7 @@ describe('pages each role can open', () => {
       '/account',
       '/billing',
       '/crag-subscription',
-      '/keys',
-      '/lifecycles',
       '/logs',
-      '/proxies',
-      '/specs',
       '/statistics',
       '/vm',
       '/vm/$id',
@@ -261,11 +248,10 @@ describe('normalizeMeViews', () => {
     expect(normalizeMeViews('admin', [1, '', null])).toEqual([])
   })
 
-  it('canonicalises, dedupes, and lets lifecycles follow vm', () => {
+  it('canonicalises and dedupes server views', () => {
     expect(normalizeMeViews('user', ['/vm', 'vm', 'keys'])).toEqual([
       'vm',
       'keys',
-      'lifecycles',
     ])
     expect(normalizeMeViews('super', ['logs'])).toEqual(['logs'])
     expect(normalizeMeViews('admin', ['vm', 'lifecycles'])).toEqual([

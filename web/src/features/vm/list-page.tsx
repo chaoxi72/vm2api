@@ -58,6 +58,7 @@ import {
 } from '@/features/afo/types'
 import { capabilitiesFor } from '@/features/auth/capabilities'
 import { meQueryOptions } from '@/features/auth/queries'
+import { CodexClientDownloadCard } from '@/features/codex-client-download'
 import type { GeminiEnvironment } from '@/features/import/gemini-environments'
 import {
   geminiInventoryOptions,
@@ -521,9 +522,8 @@ export function VmListPage({
     return next
   }, [rawSlots, poolsByNode])
   const poolQueue = readOnly ? undefined : vmsQ.data?.pool_queue
-  const canCreate =
-    me.data?.role === 'admin' ||
-    (me.data?.role === 'user' && (me.data.vm_create_quota || 0) > 0)
+  // 槽位由服务端统一维护，普通用户只查看被分配的槽位。
+  const canCreate = me.data?.role === 'admin'
   const perms = useMemo(() => vmPermsFor(me.data?.role), [me.data?.role])
   const batchPerms = useMemo(
     () => batchActionPermissions(me.data?.role),
@@ -766,6 +766,11 @@ export function VmListPage({
           </div>
         ) : null}
       </header>
+      {me.data?.role === 'user' ? (
+        <div className='mt-4'>
+          <CodexClientDownloadCard />
+        </div>
+      ) : null}
       <QueryGate
         loading={vmsQ.isLoading}
         error={vmsQ.error}

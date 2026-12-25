@@ -424,10 +424,7 @@ export function ArtifactDownload({
   if (!enabled) return null
 
   const code = access.data?.products?.[product]?.code
-  const githubCragUrl =
-    product === 'crag' && effectiveTag && access.data
-      ? `https://github.com/dofastted/vm2api/releases/download/${encodeURIComponent(effectiveTag)}/${cragAsset}`
-      : null
+  const githubCragUrl = null
   const bundleBytes = totalReleaseBytes(selectedRelease)
   const canInstallToSystem = Boolean(isGemini && showSystemInstall && snapshot)
   const installLabel = !hasInstalledPayload

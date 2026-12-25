@@ -8,7 +8,7 @@ export const GEMINI_LOCAL_PREPARE_COMMAND =
   'sudo bash /opt/vm2api/deploy/install.sh prepare-gemini --dir /opt/vm2api'
 
 export const GEMINI_INSTALL_COMMAND =
-  'curl -fsSL https://raw.githubusercontent.com/dofastted/vm2api/main/deploy/install-gemini.sh | sudo bash -s -- --dir /opt/vm2api'
+  'sudo bash /opt/vm2api/deploy/install-gemini.sh --dir /opt/vm2api'
 
 export const geminiCheckLabels: Record<string, string> = {
   platform: '宿主机架构',

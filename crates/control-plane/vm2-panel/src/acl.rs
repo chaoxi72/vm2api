@@ -2,7 +2,7 @@
 //!
 //! * `admin` — full console + user management
 //! * `super` — overview / cluster / logs / statistics + VM page (schedule only)
-//! * `user`  — tenant: vm (view, no reauth) / keys / billing / logs / statistics
+//! * `user`  — tenant: assigned VM view / billing / logs / statistics
 //!
 //! Equivalence: `tests/acl_golden.rs` replays Node's `authorizePanelRoute` over every inventory
 //! endpoint (plus edge paths) x methods x roles.
@@ -38,20 +38,13 @@ pub const PANEL_VIEWS: &[&str] = &[
     "billing",
     "crag-subscription",
     "machines",
+    "lifecycles",
 ];
 
 /// Retired views (empty: `api` and `anthropic` are active in [`PANEL_VIEWS`]).
 pub const RETIRED_VIEWS: &[&str] = &[];
 
-const USER_VIEWS: &[&str] = &[
-    "vm",
-    "specs",
-    "keys",
-    "billing",
-    "logs",
-    "statistics",
-    "crag-subscription",
-];
+const USER_VIEWS: &[&str] = &["vm", "billing", "logs", "statistics", "crag-subscription"];
 const SUPER_VIEWS: &[&str] = &[
     "overview",
     "cluster",
@@ -60,16 +53,10 @@ const SUPER_VIEWS: &[&str] = &[
     "vm",
     "specs",
     "crag-subscription",
+    "lifecycles",
 ];
 
-const USER_CAPS: &[&str] = &[
-    "panel.read",
-    "vm.read",
-    "vm.schedule",
-    "vm.create",
-    "keys.write",
-    "billing.read",
-];
+const USER_CAPS: &[&str] = &["panel.read", "vm.read", "vm.schedule", "billing.read"];
 const SUPER_CAPS: &[&str] = &["panel.read", "vm.read", "vm.schedule"];
 const ADMIN_CAPS: &[&str] = &["*"];
 
@@ -184,13 +171,10 @@ const MSG_EVIDENCE: &str = "只有管理员可以查看问题请求证据";
 
 const USER_EXACT_GET: &[&str] = &[
     "/api/panel/me",
-    "/api/panel/onboarding",
     "/api/panel/vms",
-    "/api/panel/vms/create-options",
     "/api/panel/credentials/lifecycles",
     "/api/panel/credentials/lifecycles/events",
     "/api/panel/pool/stream",
-    "/api/panel/api-keys",
     "/api/panel/request-logs",
     "/api/panel/request-logs/export",
     "/api/panel/request-logs/stats",
@@ -199,7 +183,10 @@ const USER_EXACT_GET: &[&str] = &[
     "/api/panel/test-models",
 ];
 
-const USER_EXACT_POST: &[&str] = &["/api/panel/vms/create", "/api/panel/test-schedule/sync"];
+const USER_EXACT_POST: &[&str] = &[
+    "/api/panel/test-schedule/sync",
+    "/api/panel/codex-client/download",
+];
 
 const USER_VM_DENIED: &[&str] = &[
     "fleet-status",
@@ -245,12 +232,6 @@ static RE_VM_CIRCUIT: LazyLock<Regex> =
 // JS `.` does not match line terminators; mirror that explicitly.
 static RE_VM_PATH: LazyLock<Regex> =
     LazyLock::new(|| re(r"^/api/panel/vms/([^/]+)(?:/([^\n\r\u{2028}\u{2029}]*))?$"));
-static RE_KEY_ONE: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+$"));
-static RE_KEY_REVEAL: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/reveal$"));
-static RE_KEY_STATS: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/stats$"));
-static RE_KEY_RESET_QUOTA: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/reset-quota$"));
-static RE_KEY_ROTATE: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/rotate$"));
 static RE_GEMINI_AUTO_STOP_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| re(r"^/api/panel/gemini/environments/[^/]+/auto-stop/cancel$"));
 static RE_MIGRATION: LazyLock<Regex> =
@@ -334,9 +315,6 @@ fn user_vm_path_allowed(method: &str, path: &str) -> bool {
             )
         }
         "POST" => {
-            if id == "create" {
-                return true;
-            }
             if rest.is_empty() {
                 return false;
             }
@@ -376,28 +354,9 @@ fn user_proxy_path_allowed() -> bool {
 }
 
 fn user_key_path_allowed(method: &str, path: &str) -> bool {
-    if path == "/api/panel/api-keys" {
-        return method == "GET" || method == "POST";
-    }
-    if path == crate::mutation::KEY_SCOPE_PREVIEW {
-        return method == "POST";
-    }
-    if RE_KEY_ONE.is_match(path) {
-        return method == "GET" || method == "PATCH" || method == "DELETE";
-    }
-    if RE_KEY_REVEAL.is_match(path) && method == "POST" {
-        return true;
-    }
-    if RE_KEY_STATS.is_match(path) && method == "GET" {
-        return true;
-    }
-    if RE_KEY_RESET_QUOTA.is_match(path) && method == "POST" {
-        return true;
-    }
-    // The handler already 404s keys the tenant does not own (denyIfUserMissesKey).
-    if RE_KEY_ROTATE.is_match(path) && method == "POST" {
-        return true;
-    }
+    // Keys are provisioned and rotated by the service. Users receive only the preconfigured
+    // Codex package, so the key editor and reveal/rotate endpoints are operator-only.
+    let _ = (method, path);
     false
 }
 
@@ -405,9 +364,6 @@ fn is_user_allowed(m: &str, p: &str) -> bool {
     if m == "GET"
         && (USER_EXACT_GET.contains(&p) || is_request_log_path(p) || LOG_STATS_GET.contains(&p))
     {
-        return true;
-    }
-    if m == "PUT" && p == "/api/panel/onboarding" {
         return true;
     }
     if m == "POST" && USER_EXACT_POST.contains(&p) {
@@ -424,6 +380,12 @@ fn is_user_allowed(m: &str, p: &str) -> bool {
     }
     if p.starts_with("/api/panel/api-keys") {
         return user_key_path_allowed(m, p);
+    }
+    if p == "/api/panel/codex-client" {
+        return m == "GET";
+    }
+    if p == "/api/panel/codex-client/download" {
+        return m == "POST";
     }
     false
 }
@@ -481,14 +443,12 @@ pub fn authorize_panel_route(method: &str, path: &str, role: Option<&str>) -> Ac
         return AclDecision::deny(r, MSG_FORBIDDEN_DEFAULT);
     }
 
-    // Shared specs / computer database: every signed-in role.
-    if is_computer_specs_route(m, p) {
+    // Shared specs / computer database are operator views. Tenant users receive assigned
+    // resources only and do not manage machine specifications.
+    if is_computer_specs_route(m, p) && r != PanelRole::User {
         return AclDecision::allow(r);
     }
     if r == PanelRole::User && is_user_allowed(m, p) {
-        return AclDecision::allow(r);
-    }
-    if p == "/api/panel/onboarding" && (m == "GET" || m == "PUT") {
         return AclDecision::allow(r);
     }
     if r == PanelRole::Super

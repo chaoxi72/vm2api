@@ -3,7 +3,6 @@ import { hasPanelView } from '@/config/nav'
 import {
   ChevronsUpDown,
   Info,
-  ListChecks,
   LogOut,
   Settings,
   Users,
@@ -86,12 +85,6 @@ export function NavUser({ user, views }: NavUserProps) {
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
-                <DropdownMenuItem asChild>
-                  <Link to='/welcome'>
-                    <ListChecks />
-                    欢迎与引导
-                  </Link>
-                </DropdownMenuItem>
                 {canSettings && (
                   <>
                     <DropdownMenuItem asChild>

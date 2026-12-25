@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
-import { CragPreviewPage } from '@/features/billing/crag-preview'
+import { CragDisabledPage } from '@/features/billing/crag-disabled'
 
-// Public, API-free canvas embedded by the CRAG Auth plan editor.
+// Kept as a compatibility route for old links. The internal deployment does not expose CRAG.
 export const Route = createFileRoute('/crag-preview')({
-  component: CragPreviewPage,
+  component: CragDisabledPage,
 })

@@ -3,11 +3,10 @@ import CherryStudioColor from '@lobehub/icons/es/CherryStudio/components/Color'
 import ClaudeCodeColor from '@lobehub/icons/es/ClaudeCode/components/Color'
 import CodexColor from '@lobehub/icons/es/Codex/components/Color'
 import OpenAI from '@lobehub/icons/es/OpenAI/components/Mono'
-import { ArrowRight, BookOpen } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ApiDemo } from './api-demo'
 import { scrollToSection } from './scroll'
-import { docsHref } from './steps'
 
 const CLIENTS = [
   { name: 'Claude Code', Icon: ClaudeCodeColor },
@@ -110,23 +109,6 @@ export function WelcomeHero({
               }
             >
               {signedIn ? '首配清单' : '快速开始'}
-            </Button>
-            <Button
-              asChild
-              variant='outline'
-              className='group h-11 rounded-lg border-border/50 px-5 text-sm font-medium hover:border-border hover:bg-muted/50'
-            >
-              <a
-                href={docsHref('guide/quick-start')}
-                target='_blank'
-                rel='noreferrer'
-              >
-                <BookOpen
-                  aria-hidden
-                  className='size-4 text-muted-foreground/80 transition-colors group-hover:text-foreground'
-                />
-                文档
-              </a>
             </Button>
           </div>
 

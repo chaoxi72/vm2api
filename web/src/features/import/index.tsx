@@ -6,7 +6,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageHeader } from '@/components/page-header'
 import { SectionSkeleton } from '@/components/page-skeletons'
 import { QueryGate } from '@/components/query-gate'
-import { meQueryOptions } from '@/features/auth/queries'
 import { dashboardQueryOptions } from '@/features/overview/queries'
 import { VmPackageImportCard } from './vm-package-card'
 
@@ -14,16 +13,7 @@ import { VmPackageImportCard } from './vm-package-card'
 const OnboardFlow = lazy(() =>
   import('./onboard-flow').then((m) => ({ default: m.OnboardFlow }))
 )
-const GeminiEnvironments = lazy(() =>
-  import('./gemini-environments').then((m) => ({
-    default: m.GeminiEnvironments,
-  }))
-)
-
 export function ImportPage() {
-  const me = useQuery(meQueryOptions())
-  const isAdmin = me.data?.role === 'admin'
-  const meResolved = me.data !== undefined || me.isError
   const requested = useSearch({
     from: '/_authenticated/import',
     select: (search) => search.tab,
@@ -36,7 +26,7 @@ export function ImportPage() {
     selected && selected.requested === requested
       ? selected.tab
       : requested || 'onboard'
-  const activeTab = tab === 'gemini' && meResolved && !isAdmin ? 'onboard' : tab
+  const activeTab = tab === 'gemini' ? 'onboard' : tab
   const onboardActive = activeTab === 'onboard'
   const [onboardVisited, setOnboardVisited] = useState(onboardActive)
   useEffect(() => {
@@ -65,7 +55,6 @@ export function ImportPage() {
         <TabsList>
           <TabsTrigger value='onboard'>上线一台</TabsTrigger>
           <TabsTrigger value='package'>导入 JSON 包</TabsTrigger>
-          {isAdmin ? <TabsTrigger value='gemini'>Gemini</TabsTrigger> : null}
         </TabsList>
         {/* 粘性 forceMount：直达 /import?tab=gemini 时不挂载也不拉取 dashboard；
             进入过「上线一台」后切走再切回保持原生授权终端与流程状态不断联（PR #3416）。 */}
@@ -103,23 +92,6 @@ export function ImportPage() {
         <TabsContent value='package' className='max-w-2xl'>
           {activeTab === 'package' ? <VmPackageImportCard /> : null}
         </TabsContent>
-        {isAdmin ? (
-          <TabsContent value='gemini'>
-            {activeTab === 'gemini' ? (
-              <Suspense
-                fallback={
-                  <SectionSkeleton
-                    titleWidth='w-28'
-                    showDescription={false}
-                    rows={8}
-                  />
-                }
-              >
-                <GeminiEnvironments />
-              </Suspense>
-            ) : null}
-          </TabsContent>
-        ) : null}
       </Tabs>
     </PageHeader>
   )

@@ -20,7 +20,7 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
       <SidebarHeader>
-        <AppTitle version={me?.version} />
+        <AppTitle />
       </SidebarHeader>
       <SidebarContent>
         {groups.map((group) => (

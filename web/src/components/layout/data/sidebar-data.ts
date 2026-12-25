@@ -4,7 +4,6 @@ import type { WebExtension } from '@/extensions/types'
 import {
   Boxes,
   Cable,
-  CreditCard,
   ChartColumn,
   Cpu,
   Database,
@@ -48,7 +47,6 @@ const ALL_GROUPS: NavGroup[] = [
       { title: '分组池', url: '/pools', icon: Network },
       { title: '规格', url: '/specs', icon: Cpu },
       { title: '代理', url: '/proxies', icon: Cable },
-      { title: '订阅 CRAG', url: '/crag-subscription', icon: CreditCard },
     ],
   },
   {
@@ -127,7 +125,7 @@ export function homePathFor(views?: readonly string[] | null): string {
   )
   if (preferred) return preferred
   const first = navGroupsFor(views)[0]?.items[0]?.url
-  return first ? String(first) : '/welcome'
+  return first ? String(first) : '/login'
 }
 
 export const sidebarData: SidebarData = {

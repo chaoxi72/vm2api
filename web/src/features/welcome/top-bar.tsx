@@ -1,8 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { DOCS_URL, REPO_URL } from '@/config/repo'
-import { ArrowRight, ArrowUpRight, Menu } from 'lucide-react'
-import { IconGithub } from '@/assets/brand-icons'
+import { ArrowRight, Menu } from 'lucide-react'
 import { Logo } from '@/assets/logo'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -68,7 +66,7 @@ export function WelcomeTopBar({
             <span className='grid size-7 place-items-center rounded-lg bg-foreground text-background transition-transform duration-300 group-hover:scale-105'>
               <Logo aria-hidden className='size-4' />
             </span>
-            <span className='text-sm font-semibold tracking-tight'>vm2api</span>
+            <span className='text-sm font-semibold tracking-tight'>CLIProxyApi</span>
           </button>
 
           <div className='flex items-center gap-0.5'>
@@ -83,15 +81,6 @@ export function WelcomeTopBar({
                   {s.label}
                 </button>
               ))}
-              <a
-                href={DOCS_URL}
-                target='_blank'
-                rel='noreferrer'
-                className={NAV_LINK}
-              >
-                文档
-                <span className='sr-only'>（新窗口打开）</span>
-              </a>
               <div className='mx-2 h-4 w-px bg-border' />
             </div>
             <DropdownMenu>
@@ -124,27 +113,8 @@ export function WelcomeTopBar({
                   </DropdownMenuItem>
                 ))}
                 <DropdownMenuSeparator />
-                <DropdownMenuItem asChild>
-                  <a href={DOCS_URL} target='_blank' rel='noreferrer'>
-                    文档
-                    <ArrowUpRight
-                      aria-hidden='true'
-                      className='ms-auto size-3.5'
-                    />
-                    <span className='sr-only'>（新窗口打开）</span>
-                  </a>
-                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-            <a
-              href={REPO_URL}
-              target='_blank'
-              rel='noreferrer'
-              aria-label='GitHub（新窗口打开）'
-              className='inline-flex size-9 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
-            >
-              <IconGithub aria-hidden className='size-4' />
-            </a>
             <ThemeSwitch />
             <div className='mx-1 h-4 w-px bg-border' />
             {signedIn ? (

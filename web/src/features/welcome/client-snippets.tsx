@@ -1,9 +1,8 @@
 import { useState } from 'react'
-import { ArrowUpRight, Check } from 'lucide-react'
+import { Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { CopyButton, CopyChip } from '@/components/copy-chip'
 import { Reveal } from './reveal'
-import { docsHref } from './steps'
 import { WelcomeTabs } from './welcome-tabs'
 
 const NOTES = [
@@ -96,16 +95,6 @@ export function WelcomeClientSnippets({ baseUrl }: { baseUrl: string }) {
               </li>
             ))}
           </ul>
-          <a
-            href={docsHref('guide/clients')}
-            target='_blank'
-            rel='noreferrer'
-            className='mt-6 inline-flex items-center gap-1 rounded-md text-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none'
-          >
-            完整接入说明
-            <ArrowUpRight aria-hidden className='size-3.5 opacity-70' />
-            <span className='sr-only'>（新窗口打开）</span>
-          </a>
         </Reveal>
 
         <Reveal

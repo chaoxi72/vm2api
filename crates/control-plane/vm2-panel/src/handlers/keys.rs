@@ -210,6 +210,61 @@ fn plain_api_key(rec: &Value, data: &PanelData) -> Option<String> {
     key_column_plain(rec)
 }
 
+/// Return the single server-managed key for a panel user.
+///
+/// Panel users never call the key editor. The service creates this key on user creation and
+/// reuses it when building the preconfigured Codex client package. The plaintext is only
+/// returned to the package builder and is never sent through a panel JSON response.
+pub async fn ensure_default_user_key(
+    state: &PanelState,
+    data: &PanelData,
+    user_id: &str,
+) -> Result<String, String> {
+    let user_id = user_id.trim();
+    if user_id.is_empty() {
+        return Err("用户身份缺失".to_owned());
+    }
+    let repo = data.store.api_keys();
+    let rows = repo.list().await.map_err(|e| store_err(e).message)?;
+    if let Some(rec) = rows.into_iter().find(|rec| {
+        rec.user_id.as_deref() == Some(user_id)
+            && rec.deleted_at.is_none()
+            && rec.status.as_deref().unwrap_or("active") == "active"
+    }) {
+        if let Some(key) = plain_api_key(&rec_json(&rec), data).filter(|key| !key.is_empty()) {
+            return Ok(key);
+        }
+
+        // Legacy rows may only contain a hash. Rotate the key material once so the managed
+        // package can be generated without exposing the old value.
+        let key = generate_api_key();
+        let mut next = rec;
+        next.key = format!("{HASH_MARKER}{}", hash_key(&hash_secret(&state.config.env), &key));
+        next.key_hash = Some(hash_key(&hash_secret(&state.config.env), &key));
+        next.key_prefix = Some(slice_start(&key, 10));
+        next.key_suffix = Some(slice_end(&key, 4));
+        next.key_secret = data.store.secret().maybe_encrypt(Some(&key));
+        repo.update_key_material(&next)
+            .await
+            .map_err(|e| store_err(e).message)?
+            .ok_or_else(|| "默认 API Key 不存在".to_owned())?;
+        return Ok(key);
+    }
+
+    let input = json!({
+        "name": "default",
+        "user_id": user_id,
+        "category": "oauth",
+        "permission_tier": "platform",
+        "group_type": "all",
+        "max_concurrency": 20,
+    });
+    create_record(state, data, &input, None)
+        .await
+        .map(|(_, key)| key)
+        .map_err(|e| e.message)
+}
+
 fn key_column_plain(rec: &Value) -> Option<String> {
     let k = get(rec, "key");
     if truthy(k) && !js_string(k).starts_with(HASH_MARKER) {

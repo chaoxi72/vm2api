@@ -51,7 +51,7 @@ use vm2_gemini_admin::axum_routes as gemini_axum_routes;
 use vm2_gemini_admin::panel::GeminiPanel;
 use vm2_gemini_admin::terminal::TerminalBridge;
 use vm2_hostports::credentials::HostCredentialsService;
-use vm2_panel::handlers::release::ReleaseDeps;
+use vm2_panel::handlers::release::{OfflineRelease, ReleaseDeps, ReleaseSource};
 use vm2_panel::routing::RoutingRuntime;
 use vm2_panel::services::{ManagedKeyOutcome, PanelData, SlotDirectory};
 use vm2_panel::store::{PgSessions, PgSettings, PgUsers};
@@ -1312,12 +1312,22 @@ pub fn build(i: PanelInputs<'_>) -> PanelParts {
     // Apply boot-time request-log configuration (`logging.mode` / `KIN_REQUEST_LOG_MODE` / muted).
     apply_boot_logging(i.env, &i.routing_doc, &usage);
 
-    // Online GitHub release & changelog source + Docker Compose one-click self-upgrade.
+    // Release checks stay local when explicitly disabled for an isolated deployment.
+    let release_source: Arc<dyn ReleaseSource> = if i
+        .env
+        .get("VM2API_DISABLE_RELEASE_CHECK")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        Arc::new(OfflineRelease)
+    } else {
+        GitHubReleaseSource::from_env(i.env, i.project_root.clone())
+    };
     let release = Arc::new(ReleaseDeps::new(
         i.project_root.clone(),
         i.project_root.clone(),
         &|k| i.env.get(k).map(str::to_owned),
-        GitHubReleaseSource::from_env(i.env, i.project_root.clone()),
+        release_source,
     ));
 
     // P5 BackupService.

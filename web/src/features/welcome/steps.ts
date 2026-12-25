@@ -1,5 +1,4 @@
 import type { ViewId } from '@/config/nav'
-import { DOCS_URL } from '@/config/repo'
 
 export { hasPanelView } from '@/config/nav'
 
@@ -76,10 +75,4 @@ export const STEP_META: Record<OnboardingStepId, StepMeta> = {
 
 export function isOnboardingStepId(id: string): id is OnboardingStepId {
   return id in STEP_META
-}
-
-/** Docs site is rooted at /zh/; pass a path like `guide/clients`. */
-export function docsHref(relativePath: string): string {
-  const base = DOCS_URL.endsWith('/') ? DOCS_URL : `${DOCS_URL}/`
-  return `${base}${relativePath.replace(/^\//, '')}`
 }
