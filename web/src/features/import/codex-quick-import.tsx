@@ -1,17 +1,24 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import type { SchedulerPoolMemberInput } from '@/types/panel-pools'
 import {
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   FileJson,
   Globe,
+  KeyRound,
   Layers,
+  RefreshCw,
+  Trash2,
   Upload,
   XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
+import { copyText } from '@/lib/clipboard'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -37,7 +44,7 @@ import { schedulerPoolsQueryOptions } from '@/features/pools/queries'
 import { proxiesQueryOptions } from '@/features/proxies/queries'
 import { vmsListQueryOptions } from '@/features/vm/queries'
 
-type ImportMode = 'single' | 'batch'
+type ImportMode = 'oauth' | 'single' | 'batch'
 
 type ParsedEntry = {
   label: string
@@ -73,6 +80,28 @@ type ImportCredResponse = {
     oauth_email?: string
     vm?: { id?: string; oauth_email?: string; name?: string }
   }
+}
+
+type GenerateAuthUrlResponse = {
+  ok?: boolean
+  auth_url?: string
+  session_id?: string
+  expires_at?: number
+  data?: {
+    auth_url?: string
+    session_id?: string
+    expires_at?: number
+  }
+}
+
+type PendingOAuthDraft = {
+  vmId: string
+  sessionId: string
+  authUrl: string
+  expiresAt?: number
+  proxyId: string
+  poolId: string
+  name: string
 }
 
 const LOCAL_PROXY_VALUE = 'px-local'
@@ -178,7 +207,7 @@ export function parseBatchCodexInput(raw: string): ParsedEntry[] {
         })
       }
     } catch {
-      // Ignore non-JSON lines.
+      // Skip malformed line.
     }
   }
   return out
@@ -189,8 +218,8 @@ function createdVmIdOf(res: CreateVmPayloadResponse): string {
     res.vm?.id ||
     res.data?.vm?.id ||
     res.id ||
-    res.data?.id ||
     res.vm_id ||
+    res.data?.id ||
     res.data?.vm_id ||
     ''
   )
@@ -204,6 +233,18 @@ function importedEmailOf(res: ImportCredResponse): string {
     res.data?.vm?.oauth_email ||
     ''
   )
+}
+
+function authLinkOf(res: GenerateAuthUrlResponse): {
+  authUrl: string
+  sessionId: string
+  expiresAt?: number
+} {
+  return {
+    authUrl: res.auth_url || res.data?.auth_url || '',
+    sessionId: res.session_id || res.data?.session_id || '',
+    expiresAt: res.expires_at ?? res.data?.expires_at,
+  }
 }
 
 async function addVmToPool(poolId: string, vmId: string) {
@@ -244,14 +285,20 @@ export function CodexQuickImport() {
   const singleFileRef = useRef<HTMLInputElement>(null)
   const batchFileRef = useRef<HTMLInputElement>(null)
 
-  const [mode, setMode] = useState<ImportMode>('single')
+  const [mode, setMode] = useState<ImportMode>('oauth')
   const [name, setName] = useState('')
   const [authText, setAuthText] = useState('')
   const [batchText, setBatchText] = useState('')
   const [proxyId, setProxyId] = useState(LOCAL_PROXY_VALUE)
+  const [proxyTouched, setProxyTouched] = useState(false)
   const [poolId, setPoolId] = useState(NO_POOL_VALUE)
   const [submitting, setSubmitting] = useState(false)
   const [outcomes, setOutcomes] = useState<ImportOutcome[]>([])
+
+  // Guided browser OAuth 2-step state
+  const [oauthDraft, setOauthDraft] = useState<PendingOAuthDraft | null>(null)
+  const [callbackInput, setCallbackInput] = useState('')
+  const [copiedAuthUrl, setCopiedAuthUrl] = useState(false)
 
   const proxiesQuery = useQuery(proxiesQueryOptions())
   const poolsQuery = useQuery(schedulerPoolsQueryOptions())
@@ -267,6 +314,16 @@ export function CodexQuickImport() {
     )
   }, [proxiesQuery.data])
 
+  // Smart default: auto-select the first healthy external proxy if configured, else px-local.
+  useEffect(() => {
+    if (proxyTouched || externalProxies.length === 0) return
+    const preferred =
+      externalProxies.find((p) => p.status === 'ok') ?? externalProxies[0]
+    if (preferred?.id) {
+      setProxyId(String(preferred.id))
+    }
+  }, [externalProxies, proxyTouched])
+
   const codexPools = useMemo(() => {
     const list = poolsQuery.data ?? []
     return list.filter(
@@ -274,7 +331,7 @@ export function CodexQuickImport() {
         p.enabled &&
         (p.provider_scope === 'openai' ||
           p.provider_scope === 'mixed' ||
-          p.main_pool === 'openai')
+          !p.provider_scope)
     )
   }, [poolsQuery.data])
 
@@ -296,6 +353,175 @@ export function CodexQuickImport() {
     () => parseBatchCodexInput(batchText),
     [batchText]
   )
+
+  async function refreshQueries() {
+    await Promise.all([
+      qc.invalidateQueries({ queryKey: vmsListQueryOptions().queryKey }),
+      qc.invalidateQueries({ queryKey: dashboardQueryOptions().queryKey }),
+      qc.invalidateQueries({ queryKey: proxiesQueryOptions().queryKey }),
+      qc.invalidateQueries({
+        queryKey: schedulerPoolsQueryOptions().queryKey,
+      }),
+    ])
+  }
+
+  async function handleGenerateOAuthLink(regenerateExisting = false) {
+    setSubmitting(true)
+    let createdId = ''
+    try {
+      let targetVmId =
+        regenerateExisting && oauthDraft?.vmId ? oauthDraft.vmId : ''
+      const targetProxy =
+        regenerateExisting && oauthDraft
+          ? oauthDraft.proxyId
+          : proxyId || LOCAL_PROXY_VALUE
+      const targetPool =
+        regenerateExisting && oauthDraft ? oauthDraft.poolId : poolId
+      const targetName =
+        regenerateExisting && oauthDraft ? oauthDraft.name : name.trim()
+
+      if (!targetVmId) {
+        const created = await api<CreateVmPayloadResponse>(
+          '/api/panel/vms/create',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              ...(targetName ? { name: targetName } : {}),
+              platform: 'openai',
+              family: 'codex',
+              runtime_type: 'host',
+              proxy_id: targetProxy,
+              start: true,
+            }),
+          }
+        )
+        createdId = createdVmIdOf(created)
+        if (!createdId) {
+          throw new Error('后端未返回账号 ID')
+        }
+        targetVmId = createdId
+      }
+
+      const generated = await api<GenerateAuthUrlResponse>(
+        `/api/panel/vms/${encodeURIComponent(targetVmId)}/oauth/generate-auth-url`,
+        {
+          method: 'POST',
+          body: JSON.stringify({}),
+        }
+      )
+      const { authUrl, sessionId, expiresAt } = authLinkOf(generated)
+      if (!authUrl || !sessionId) {
+        throw new Error('后端未返回有效的 OAuth 登录链接')
+      }
+
+      setOauthDraft({
+        vmId: targetVmId,
+        sessionId,
+        authUrl,
+        expiresAt,
+        proxyId: targetProxy,
+        poolId: targetPool,
+        name: targetName,
+      })
+      setCallbackInput('')
+      toast.success(
+        regenerateExisting
+          ? '已刷新 OAuth 登录链接'
+          : `已准备账号 ${targetVmId}，请打开链接完成浏览器登录`
+      )
+    } catch (error) {
+      if (createdId) {
+        await api(`/api/panel/vms/${encodeURIComponent(createdId)}`, {
+          method: 'DELETE',
+        }).catch(() => undefined)
+      }
+      toast.error(
+        error instanceof Error ? error.message : '生成 OAuth 登录链接失败'
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleCompleteOAuthBind() {
+    if (!oauthDraft) return
+    const trimmed = callbackInput.trim()
+    if (!trimmed) {
+      toast.error('请先粘贴浏览器回调地址（http://localhost:1455/auth/callback?...）')
+      return
+    }
+    setSubmitting(true)
+    try {
+      const exchanged = await api<ImportCredResponse>(
+        `/api/panel/vms/${encodeURIComponent(oauthDraft.vmId)}/oauth/exchange-code`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            session_id: oauthDraft.sessionId,
+            code: trimmed,
+          }),
+        }
+      )
+      if (oauthDraft.poolId !== NO_POOL_VALUE) {
+        await addVmToPool(oauthDraft.poolId, oauthDraft.vmId)
+      }
+      await api(
+        `/api/panel/vms/${encodeURIComponent(oauthDraft.vmId)}/openai-quota/refresh`,
+        { method: 'POST', signal: AbortSignal.timeout(15000) }
+      ).catch(() => undefined)
+
+      const email = importedEmailOf(exchanged)
+      setOutcomes([
+        {
+          label: oauthDraft.name || email || oauthDraft.vmId,
+          ok: true,
+          vmId: oauthDraft.vmId,
+          email: email || undefined,
+        },
+      ])
+      setOauthDraft(null)
+      setCallbackInput('')
+      setName('')
+      await refreshQueries()
+      toast.success(
+        `已完成 OAuth 绑定并检测额度：${email || oauthDraft.vmId}`
+      )
+    } catch (error) {
+      toast.error(
+        error instanceof Error ? error.message : '换取 OAuth 凭证失败，请检查回调 URL 或重新生成链接'
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleCancelOAuthDraft() {
+    if (!oauthDraft) return
+    setSubmitting(true)
+    try {
+      await api(`/api/panel/vms/${encodeURIComponent(oauthDraft.vmId)}`, {
+        method: 'DELETE',
+      }).catch(() => undefined)
+      setOauthDraft(null)
+      setCallbackInput('')
+      await refreshQueries()
+      toast.info('已取消并清理临时槽位')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  async function handleCopyAuthUrl() {
+    if (!oauthDraft?.authUrl) return
+    const ok = await copyText(oauthDraft.authUrl)
+    if (ok) {
+      setCopiedAuthUrl(true)
+      toast.success('已复制登录链接')
+      window.setTimeout(() => setCopiedAuthUrl(false), 1800)
+    } else {
+      toast.error('复制失败，请手动选中复制')
+    }
+  }
 
   async function importOne(entry: {
     label: string
@@ -359,17 +585,6 @@ export function CodexQuickImport() {
         error: error instanceof Error ? error.message : String(error),
       }
     }
-  }
-
-  async function refreshQueries() {
-    await Promise.all([
-      qc.invalidateQueries({ queryKey: vmsListQueryOptions().queryKey }),
-      qc.invalidateQueries({ queryKey: dashboardQueryOptions().queryKey }),
-      qc.invalidateQueries({ queryKey: proxiesQueryOptions().queryKey }),
-      qc.invalidateQueries({
-        queryKey: schedulerPoolsQueryOptions().queryKey,
-      }),
-    ])
   }
 
   async function handleSingleSubmit() {
@@ -473,17 +688,28 @@ export function CodexQuickImport() {
         <CardHeader className='pb-3'>
           <div className='flex flex-wrap items-center justify-between gap-2'>
             <div>
-              <CardTitle className='text-base'>存入 Codex OAuth 账号</CardTitle>
+              <CardTitle className='text-base'>添加 Codex OAuth 账号</CardTitle>
               <CardDescription className='mt-1'>
-                直接写入本机号池，不创建虚拟机或 Docker
-                容器；暂不配置代理时默认使用本机直连（px-local）。
+                支持浏览器 OAuth 一键登录或导入 `auth.json`；自动启动并探测额度，不创建虚拟机或容器。
               </CardDescription>
             </div>
             <div
               role='tablist'
               aria-label='导入模式'
-              className='flex items-center gap-1.5'
+              className='flex flex-wrap items-center gap-1.5'
             >
+              <Button
+                type='button'
+                role='tab'
+                size='sm'
+                aria-selected={mode === 'oauth'}
+                variant={mode === 'oauth' ? 'default' : 'outline'}
+                disabled={submitting}
+                onClick={() => setMode('oauth')}
+              >
+                <KeyRound className='size-3.5' />
+                浏览器登录
+              </Button>
               <Button
                 type='button'
                 role='tab'
@@ -493,7 +719,7 @@ export function CodexQuickImport() {
                 disabled={submitting}
                 onClick={() => setMode('single')}
               >
-                单账号导入
+                导入 auth.json
               </Button>
               <Button
                 type='button'
@@ -513,22 +739,25 @@ export function CodexQuickImport() {
         <CardContent className='space-y-4'>
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='space-y-1.5'>
-              <Label htmlFor='codex-import-proxy' className='flex items-center gap-1.5'>
+              <Label
+                htmlFor='codex-import-proxy'
+                className='flex items-center gap-1.5'
+              >
                 <Globe className='size-3.5 text-muted-foreground' />
-                出口代理（可选）
+                出口代理
               </Label>
               <Select
                 value={proxyId}
-                onValueChange={setProxyId}
-                disabled={submitting}
+                onValueChange={(v) => {
+                  setProxyTouched(true)
+                  setProxyId(v)
+                }}
+                disabled={submitting || Boolean(oauthDraft)}
               >
                 <SelectTrigger id='codex-import-proxy'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={LOCAL_PROXY_VALUE}>
-                    暂不配置代理（本机直连 px-local）
-                  </SelectItem>
                   {externalProxies.map((px) => (
                     <SelectItem key={px.id} value={String(px.id)}>
                       {px.label
@@ -537,29 +766,35 @@ export function CodexQuickImport() {
                       {px.bound_count ? ` · 已绑 ${px.bound_count}` : ''}
                     </SelectItem>
                   ))}
+                  <SelectItem value={LOCAL_PROXY_VALUE}>
+                    本机直连（px-local）
+                  </SelectItem>
                 </SelectContent>
               </Select>
               <p className='text-xs text-muted-foreground'>
-                多个账号可共用本机直连，后续随时可在账号详情更换独立代理。
+                已配置可用代理时默认自动选中，每个账号均维护独立 HTTP/2 连接与 Cookie 隔离。
               </p>
             </div>
 
             <div className='space-y-1.5'>
-              <Label htmlFor='codex-import-pool' className='flex items-center gap-1.5'>
+              <Label
+                htmlFor='codex-import-pool'
+                className='flex items-center gap-1.5'
+              >
                 <Layers className='size-3.5 text-muted-foreground' />
                 加入分组池（可选）
               </Label>
               <Select
                 value={poolId}
                 onValueChange={setPoolId}
-                disabled={submitting}
+                disabled={submitting || Boolean(oauthDraft)}
               >
                 <SelectTrigger id='codex-import-pool'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value={NO_POOL_VALUE}>
-                    仅存入账号列表（稍后分配）
+                    仅存入账号列表（参与默认调度）
                   </SelectItem>
                   {codexPools.map((pool) => (
                     <SelectItem key={pool.id} value={pool.id}>
@@ -569,12 +804,138 @@ export function CodexQuickImport() {
                 </SelectContent>
               </Select>
               <p className='text-xs text-muted-foreground'>
-                按团队或用户组隔离账号池时，可直接在这里归组。
+                需要按团队或用户组隔离账号池时，可直接在这里归组。
               </p>
             </div>
           </div>
 
-          {mode === 'single' ? (
+          {mode === 'oauth' ? (
+            <div className='space-y-4 border-t pt-4'>
+              {!oauthDraft ? (
+                <>
+                  <div className='space-y-1.5'>
+                    <Label htmlFor='codex-oauth-name'>账号备注（可选）</Label>
+                    <Input
+                      id='codex-oauth-name'
+                      value={name}
+                      disabled={submitting}
+                      placeholder='例如：pro-03（留空自动编号，登录后自动识别邮箱）'
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  </div>
+                  <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3.5 py-3 text-xs'>
+                    <span className='text-muted-foreground'>
+                      服务器无需图形界面：1. 生成链接并在你本地电脑/手机浏览器登录；2. 把跳转后的{' '}
+                      <code className='font-mono text-foreground'>localhost:1455</code>{' '}
+                      地址栏 URL 贴回来，换取凭证全程由服务端走出口代理完成。
+                    </span>
+                    <Button
+                      type='button'
+                      loading={submitting}
+                      disabled={submitting}
+                      onClick={() => void handleGenerateOAuthLink(false)}
+                    >
+                      <KeyRound className='size-3.5' />
+                      生成 OAuth 登录链接
+                    </Button>
+                  </div>
+                </>
+              ) : (
+                <div className='space-y-4'>
+                  <div className='rounded-md border bg-muted/30 p-3.5 space-y-2.5'>
+                    <div className='flex flex-wrap items-center justify-between gap-2'>
+                      <div className='flex items-center gap-2 text-xs font-medium'>
+                        <span>第 1 步：在浏览器中完成 ChatGPT 授权登录</span>
+                        <Badge variant='outline' className='font-mono text-[11px]'>
+                          {oauthDraft.vmId}
+                        </Badge>
+                      </div>
+                      <div className='flex flex-wrap items-center gap-1.5'>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          disabled={submitting}
+                          onClick={() => void handleCopyAuthUrl()}
+                        >
+                          {copiedAuthUrl ? (
+                            <Check className='size-3.5' />
+                          ) : (
+                            <Copy className='size-3.5' />
+                          )}
+                          {copiedAuthUrl ? '已复制' : '复制链接'}
+                        </Button>
+                        <Button asChild size='sm'>
+                          <a
+                            href={oauthDraft.authUrl}
+                            target='_blank'
+                            rel='noopener noreferrer'
+                          >
+                            <ExternalLink className='size-3.5' />
+                            打开浏览器登录
+                          </a>
+                        </Button>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='ghost'
+                          disabled={submitting}
+                          title='链接过期时可重新生成'
+                          onClick={() => void handleGenerateOAuthLink(true)}
+                        >
+                          <RefreshCw className='size-3.5' />
+                          刷新链接
+                        </Button>
+                      </div>
+                    </div>
+                    <p className='text-xs text-muted-foreground'>
+                      登录确认后，浏览器会跳转到{' '}
+                      <code className='font-mono text-foreground'>
+                        http://localhost:1455/auth/callback?code=...
+                      </code>
+                      （页面显示“无法访问此网站”属正常），直接复制地址栏整段 URL 贴到下面。
+                    </p>
+                  </div>
+
+                  <div className='space-y-1.5'>
+                    <Label htmlFor='codex-oauth-callback'>
+                      第 2 步：粘贴回调 URL（或授权码）
+                    </Label>
+                    <Textarea
+                      id='codex-oauth-callback'
+                      rows={3}
+                      disabled={submitting}
+                      value={callbackInput}
+                      onChange={(e) => setCallbackInput(e.target.value)}
+                      className='font-mono text-xs'
+                      placeholder='粘贴 http://localhost:1455/auth/callback?code=...&state=... 整段地址'
+                    />
+                  </div>
+
+                  <div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
+                    <Button
+                      type='button'
+                      size='sm'
+                      variant='ghost'
+                      disabled={submitting}
+                      onClick={() => void handleCancelOAuthDraft()}
+                    >
+                      <Trash2 className='size-3.5' />
+                      取消并清理临时槽位
+                    </Button>
+                    <Button
+                      type='button'
+                      loading={submitting}
+                      disabled={!callbackInput.trim() || submitting}
+                      onClick={() => void handleCompleteOAuthBind()}
+                    >
+                      完成绑定并检测额度
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : mode === 'single' ? (
             <div className='space-y-3 border-t pt-4'>
               <div className='space-y-1.5'>
                 <Label htmlFor='codex-account-name'>账号备注（可选）</Label>
@@ -696,7 +1057,7 @@ export function CodexQuickImport() {
               />
               <div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
                 <span className='text-xs text-muted-foreground'>
-                  所有条目统一绑定当前选择的出口（默认本机直连 px-local）。
+                  所有条目统一绑定当前选择的出口，并自动启动与探测额度。
                 </span>
                 <Button
                   type='button'
@@ -716,7 +1077,7 @@ export function CodexQuickImport() {
         <Card className='shadow-none'>
           <CardHeader className='pb-2'>
             <div className='flex items-center justify-between gap-2'>
-              <CardTitle className='text-sm'>导入结果</CardTitle>
+              <CardTitle className='text-sm'>添加结果</CardTitle>
               <Button asChild size='sm' variant='outline'>
                 <Link to='/vm'>前往 Codex 账号列表</Link>
               </Button>
@@ -750,9 +1111,9 @@ export function CodexQuickImport() {
                 >
                   {item.ok
                     ? proxyId === LOCAL_PROXY_VALUE
-                      ? '已存入 · 本机直连'
-                      : `已存入 · ${proxyId}`
-                    : item.error || '导入失败'}
+                      ? '已就绪 · 本机直连'
+                      : `已就绪 · ${proxyId}`
+                    : item.error || '添加失败'}
                 </span>
               </div>
             ))}

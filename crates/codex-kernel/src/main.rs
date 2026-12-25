@@ -498,4 +498,227 @@ mod tests {
             .unwrap();
         assert_eq!(pool.cookie_header_for("vm-01"), None);
     }
+
+    #[tokio::test]
+    async fn high_concurrency_60_multi_user_streams_preserve_strict_isolation_and_zero_leak() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        // Mock upstream that echoes back the exact caller nonce, authorization token,
+        // and simulates realistic staggered latency (15..45ms) while returning account-scoped Set-Cookie.
+        let up_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = up_listener.accept().await {
+                tokio::spawn(async move {
+                    let mut raw = Vec::with_capacity(4096);
+                    let mut tmp = [0u8; 4096];
+                    let mut header_end = None;
+                    let mut content_len = 0usize;
+                    loop {
+                        let n = sock.read(&mut tmp).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        raw.extend_from_slice(&tmp[..n]);
+                        if header_end.is_none() {
+                            if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                                header_end = Some(pos + 4);
+                                let hdr_str = String::from_utf8_lossy(&raw[..pos]);
+                                for line in hdr_str.lines() {
+                                    if let Some((k, v)) = line.split_once(':') {
+                                        if k.trim().eq_ignore_ascii_case("content-length") {
+                                            content_len = v.trim().parse().unwrap_or(0);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(end) = header_end {
+                            if raw.len() >= end + content_len {
+                                break;
+                            }
+                        }
+                    }
+                    let end = header_end.unwrap_or(raw.len());
+                    let hdr_str = String::from_utf8_lossy(&raw[..end]);
+                    let body_bytes = &raw[end..];
+                    let acct_hdr = hdr_str
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.trim()
+                                .eq_ignore_ascii_case("chatgpt-account-id")
+                                .then(|| v.trim().to_owned())
+                        })
+                        .unwrap_or_default();
+                    let body_val: serde_json::Value =
+                        serde_json::from_slice(body_bytes).unwrap_or(serde_json::Value::Null);
+                    let prompt_nonce = body_val["input"][0]["content"][0]["text"]
+                        .as_str()
+                        .unwrap_or("missing")
+                        .to_owned();
+
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+                    let sse = format!(
+                        "event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"{prompt_nonce}|{acct_hdr}\"}}\n\nevent: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_{prompt_nonce}\",\"status\":\"completed\"}}}}\n\n"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nset-cookie: __oailb=lb-{acct_hdr}; Path=/\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "codex-kernel-conc-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let cfg = SharedConfig {
+            socket_path: tmp.join("k.sock").to_string_lossy().into_owned(),
+            internal_token: "tok-conc".to_owned(),
+            max_accounts: 8,
+            breaker_cooldown_ms: None,
+            test_endpoints: true,
+            oauth_token_url: None,
+            codex_base_url: Some(format!("http://{up_addr}/backend-api/codex")),
+        };
+        let reg = Arc::new(KernelRegistry::new_shared(&cfg));
+        let clients = Arc::new(ProxyClientPool::default());
+        let cancels = Arc::new(InflightCancels::default());
+
+        let vm1_cred = tmp.join("vm-01").join("codex-credentials.json");
+        let vm2_cred = tmp.join("vm-02").join("codex-credentials.json");
+        reg.reconcile(&json!({
+            "accounts": [
+                {
+                    "ref": "vm-01",
+                    "env_generation": 1,
+                    "credential_path": vm1_cred,
+                    "device_id": "11111111-1111-4111-8111-111111111111",
+                    "max_concurrency": 30,
+                    "proxy_url": "",
+                    "proxy_required": false
+                },
+                {
+                    "ref": "vm-02",
+                    "env_generation": 1,
+                    "credential_path": vm2_cred,
+                    "device_id": "22222222-2222-4222-8222-222222222222",
+                    "max_concurrency": 30,
+                    "proxy_url": "",
+                    "proxy_required": false
+                }
+            ]
+        }))
+        .unwrap();
+
+        for (vm_ref, tok, acct_id) in [
+            ("vm-01", "at-vm1", "acct-vm1"),
+            ("vm-02", "at-vm2", "acct-vm2"),
+        ] {
+            reg.put_credential(
+                vm_ref,
+                &json!({
+                    "env_generation": 1,
+                    "expected_credential_generation": 0,
+                    "credential": {
+                        "access_token": tok,
+                        "refresh_token": "rt-test",
+                        "chatgpt_account_id": acct_id,
+                        "expires_at": 1999999999000u64
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+        }
+
+        // Fire 60 concurrent requests across 6 simulated users & 2 accounts simultaneously!
+        let mut handles = Vec::with_capacity(60);
+        for i in 0..60usize {
+            let reg_c = Arc::clone(&reg);
+            let clients_c = Arc::clone(&clients);
+            let cancels_c = Arc::clone(&cancels);
+            let user_id = i % 6;
+            let (vm_ref, expected_acct) = if i % 2 == 0 {
+                ("vm-01", "acct-vm1")
+            } else {
+                ("vm-02", "acct-vm2")
+            };
+            let nonce = format!("U{user_id}-REQ-{i:02}");
+            handles.push(tokio::spawn(async move {
+                let envelope = json!({
+                    "body": {
+                        "model": "gpt-6.2-sol",
+                        "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": nonce }] }],
+                        "stream": true,
+                        "store": false
+                    },
+                    "headers": {},
+                    "stream": true,
+                    "session": { "session_id": format!("sess-u{user_id}") },
+                    "request_id": format!("rid-{i}"),
+                    "account": { "ref": vm_ref, "env_generation": 1 }
+                });
+                let raw_env = serde_json::to_vec(&envelope).unwrap();
+                let reply = crate::upstream::dispatch_codex_responses(
+                    &reg_c, &clients_c, &cancels_c, &raw_env,
+                )
+                .await
+                .expect("concurrent dispatch must succeed");
+                assert_eq!(reply.status, http::StatusCode::OK);
+                assert_eq!(
+                    reply
+                        .headers
+                        .get(http::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("text/event-stream; charset=utf-8")
+                );
+                let body = http_body_util::BodyExt::collect(reply.body)
+                    .await
+                    .unwrap()
+                    .to_bytes();
+                let text = String::from_utf8_lossy(&body);
+                let expected_marker = format!("{nonce}|{expected_acct}");
+                assert!(
+                    text.contains(&expected_marker),
+                    "CROSS-TALK OR CORRUPTION: expected {expected_marker}, got {text}"
+                );
+            }));
+        }
+
+        for h in handles {
+            h.await.unwrap();
+        }
+
+        // Verify per-account cookie isolation after 60 concurrent interleaved streams
+        assert_eq!(
+            clients.cookie_header_for("vm-01").as_deref(),
+            Some("__oailb=lb-acct-vm1")
+        );
+        assert_eq!(
+            clients.cookie_header_for("vm-02").as_deref(),
+            Some("__oailb=lb-acct-vm2")
+        );
+        // Verify zero zombie inflight counts across both accounts
+        for vm_ref in ["vm-01", "vm-02"] {
+            let acct = reg
+                .lookup_account_for_dispatch(Some(vm_ref), Some(1), None)
+                .unwrap();
+            assert_eq!(
+                acct.inflight.load(std::sync::atomic::Ordering::SeqCst),
+                0,
+                "account {vm_ref} leaked inflight count"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

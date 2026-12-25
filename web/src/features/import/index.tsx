@@ -12,7 +12,7 @@ export function ImportPage() {
   return (
     <PageHeader
       title={VIEW_TITLES.import}
-      description='直接存入 Codex OAuth 账号（支持单条或批量），暂不配置代理时默认本机直连。'
+      description='支持无界面服务器的浏览器 OAuth 两步登录，以及单条/批量导入 auth.json。'
     >
       <CodexQuickImport />
     </PageHeader>
