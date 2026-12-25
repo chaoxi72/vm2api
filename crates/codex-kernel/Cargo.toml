@@ -1,0 +1,34 @@
+[package]
+name = "codex-kernel"
+version = "0.6.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "kin-codex-kernel"
+path = "src/main.rs"
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+dashmap.workspace = true
+futures-util.workspace = true
+gateway-platform.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+parking_lot.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+subtle.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+url.workspace = true
+
+[lints]
+workspace = true

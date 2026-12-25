@@ -14,6 +14,7 @@ members = [
     "crates/gateway/gateway-upstream",
     "crates/gateway/gateway-bin",
     "crates/gateway/gateway-translation",
+    "crates/codex-kernel",
     "crates/proxy/proxy-core",
     "crates/proxy/proxy-daemon",
     "crates/control-plane/vm2-jscompat",

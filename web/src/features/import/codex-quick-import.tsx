@@ -315,7 +315,7 @@ export function CodexQuickImport() {
             family: 'codex',
             runtime_type: 'host',
             proxy_id: proxyId || LOCAL_PROXY_VALUE,
-            start: false,
+            start: true,
           }),
         }
       )
@@ -335,6 +335,11 @@ export function CodexQuickImport() {
       if (poolId !== NO_POOL_VALUE) {
         await addVmToPool(poolId, createdId)
       }
+      // Best-effort initial 5h/7d quota probe after credentials land.
+      await api(
+        `/api/panel/vms/${encodeURIComponent(createdId)}/openai-quota/refresh`,
+        { method: 'POST', signal: AbortSignal.timeout(15000) }
+      ).catch(() => undefined)
       return {
         label: entry.label,
         ok: true,
