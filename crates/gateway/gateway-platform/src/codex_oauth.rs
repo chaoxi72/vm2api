@@ -327,6 +327,10 @@ pub struct CodexKernelOptions {
     pub analytics: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub ws_replay: Option<Value>,
+    /// Optional hot-configurable override for `openai-beta` on WebSocket turns
+    /// (falls back to `WEBSOCKET_BETA` when absent).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub websocket_beta: Option<String>,
 }
 
 impl CodexKernelOptions {
@@ -339,6 +343,7 @@ impl CodexKernelOptions {
             && self.client_features.is_none()
             && self.analytics.is_none()
             && self.ws_replay.is_none()
+            && self.websocket_beta.is_none()
     }
 }
 
@@ -2407,7 +2412,14 @@ pub fn assemble_codex_outbound_headers(
         } else {
             push("x-codex-routing-hint", routing_hint);
         }
-        push("openai-beta", Some(WEBSOCKET_BETA.to_owned()));
+        let ws_beta = envelope
+            .options
+            .as_ref()
+            .and_then(|o| o.websocket_beta.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(WEBSOCKET_BETA);
+        push("openai-beta", Some(ws_beta.to_owned()));
         push(
             "x-codex-installation-id",
             installation_id.map(str::to_owned),

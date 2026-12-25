@@ -1,10 +1,4 @@
-import { lazy, Suspense, useRef, useState } from 'react'
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  type QueryClient,
-} from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
@@ -19,12 +13,6 @@ import { meQueryOptions } from '@/features/auth/queries'
 import { dashboardQueryOptions } from '@/features/overview/queries'
 import { proxiesQueryOptions } from '@/features/proxies/queries'
 import { vmsListQueryOptions } from '@/features/vm/queries'
-import type { FleetDialogKind } from './fleet-dialogs'
-
-// 维护弹窗点开才下载；提交期间弹窗不能关闭，所以按钮不用再显示加载态。
-const FleetDialogs = lazy(() =>
-  import('./fleet-dialogs').then((m) => ({ default: m.FleetDialogs }))
-)
 
 type ProbeItem = {
   vm_id?: string
@@ -72,16 +60,8 @@ export function FleetActions({
 } = {}) {
   const qc = useQueryClient()
   const me = useQuery(meQueryOptions())
-  // 额度探测、全槽更新、重装内核都是管理员接口，其它角色点了只会 403。
+  // 检测全部额度是管理员接口，其它角色点了只会 403。
   const canManage = me.data?.role === 'admin'
-  const [dialog, setDialog] = useState<FleetDialogKind | null>(null)
-  const [opened, setOpened] = useState(false)
-  const openDialog = (kind: FleetDialogKind) => {
-    setOpened(true)
-    setDialog(kind)
-  }
-  const moreBtnRef = useRef<HTMLButtonElement>(null)
-  const returnFocusRef = useRef<HTMLButtonElement | null>(null)
   const refresh = useMutation({
     mutationFn: () => Promise.all([invalidateFleet(qc), onRefresh?.(qc)]),
     onSuccess: () => toast.success('已刷新'),
@@ -114,9 +94,7 @@ export function FleetActions({
     onError: (error: Error) => toast.error(error.message),
   })
   const extraActions: [string, boolean, () => void][] = [
-    ['额度探测', probe.isPending, () => probe.mutate()],
-    ['全槽更新', false, () => openDialog('fleet')],
-    ['重装当前内核', false, () => openDialog('kernel')],
+    ['检测全部额度', probe.isPending, () => probe.mutate()],
   ]
   return (
     <div className='flex items-center md:gap-2'>
@@ -140,10 +118,7 @@ export function FleetActions({
               variant='outline'
               size='sm'
               className='hidden md:inline-flex'
-              onClick={(e) => {
-                returnFocusRef.current = e?.currentTarget ?? null
-                run()
-              }}
+              onClick={run}
               loading={pending}
             >
               {label}
@@ -152,7 +127,6 @@ export function FleetActions({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                ref={moreBtnRef}
                 variant='outline'
                 size='icon'
                 aria-label='更多全局操作'
@@ -167,10 +141,7 @@ export function FleetActions({
                 <DropdownMenuItem
                   key={label}
                   disabled={pending}
-                  onSelect={() => {
-                    returnFocusRef.current = moreBtnRef.current
-                    run()
-                  }}
+                  onSelect={run}
                 >
                   {label}
                 </DropdownMenuItem>
@@ -178,18 +149,6 @@ export function FleetActions({
             </DropdownMenuContent>
           </DropdownMenu>
         </>
-      ) : null}
-
-      {opened ? (
-        <Suspense fallback={null}>
-          <FleetDialogs
-            open={dialog}
-            onClose={() => setDialog(null)}
-            returnFocusRef={returnFocusRef}
-            moreBtnRef={moreBtnRef}
-            invalidate={() => invalidateFleet(qc)}
-          />
-        </Suspense>
       ) : null}
     </div>
   )

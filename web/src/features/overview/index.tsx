@@ -13,13 +13,10 @@ import {
 } from 'lucide-react'
 import { fmtNum, pct } from '@/lib/format'
 import {
-  MAIN_POOL_LABELS,
-  MAIN_POOL_ORDER,
   accountUsable,
   healthScore,
   mainPoolCounts,
   vmBuckets,
-  vmRunning,
 } from '@/lib/vm-status'
 import { cacheHitPct } from '@/lib/vm-usage'
 import { useNow } from '@/hooks/use-now'
@@ -74,14 +71,12 @@ export function OverviewPage() {
   const vms: Vm[] = d.vms ?? EMPTY_VMS
   const summary = (d.summary || {}) as Record<string, unknown>
   const gstat = (d.gateway_stats || {}) as Record<string, unknown>
-  const { running, withToken } = useMemo(() => {
-    let running = 0
+  const { withToken } = useMemo(() => {
     let withToken = 0
     for (const v of vms) {
-      if (vmRunning(v)) running += 1
       if (v.has_token) withToken += 1
     }
-    return { running, withToken }
+    return { withToken }
   }, [vms])
   const available = vms.filter((v) => v.has_token && accountUsable(v)).length
   const tokensIn = Number(summary.tokens_in ?? 0)
@@ -152,45 +147,33 @@ export function OverviewPage() {
                 <HealthLegend buckets={buckets} />
                 <div
                   className='flex flex-wrap items-center gap-2 text-[11.5px] text-muted-foreground'
-                  aria-label='三主池二态汇总'
+                  aria-label='Codex 号池汇总'
                 >
-                  {MAIN_POOL_ORDER.map((pool) => {
-                    const pc = poolCounts[pool]
-                    return (
-                      <span
-                        key={pool}
-                        className='inline-flex items-center gap-1.5 rounded-md border bg-muted/30 px-2 py-0.5 tabular-nums'
-                      >
-                        <span className='font-medium text-foreground'>
-                          {MAIN_POOL_LABELS[pool]}
-                        </span>
-                        <span className='text-[color:var(--status-ok)]'>
-                          可用 {pc.available}
-                          {pc.restricted > 0
-                            ? `（含受限 ${pc.restricted}）`
-                            : ''}
-                        </span>
-                        <span>·</span>
-                        <span>不可用 {pc.unavailable}</span>
-                      </span>
-                    )
-                  })}
+                  <span className='inline-flex items-center gap-1.5 rounded-md border bg-muted/30 px-2 py-0.5 tabular-nums'>
+                    <span className='font-medium text-foreground'>Codex</span>
+                    <span className='text-[color:var(--status-ok)]'>
+                      可用 {poolCounts.openai.available}
+                      {poolCounts.openai.restricted > 0
+                        ? `（含受限 ${poolCounts.openai.restricted}）`
+                        : ''}
+                    </span>
+                    <span>·</span>
+                    <span>不可用 {poolCounts.openai.unavailable}</span>
+                  </span>
                 </div>
                 <div className='flex flex-wrap items-center gap-2'>
-                  <span className='inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-[11.5px] text-muted-foreground'>
-                    <span
-                      className='block size-1.5 rounded-full'
-                      style={{
-                        background: summary.active_vm
-                          ? 'var(--status-ok)'
-                          : 'var(--status-none)',
-                      }}
-                    />
-                    活跃{' '}
-                    <span className='font-medium text-foreground'>
-                      {String(summary.active_vm || '未指定')}
+                  {summary.active_vm ? (
+                    <span className='inline-flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-[11.5px] text-muted-foreground'>
+                      <span
+                        className='block size-1.5 rounded-full'
+                        style={{ background: 'var(--status-ok)' }}
+                      />
+                      活跃{' '}
+                      <span className='font-medium text-foreground'>
+                        {String(summary.active_vm)}
+                      </span>
                     </span>
-                  </span>
+                  ) : null}
                   {alerts.map((a) => (
                     <Link
                       key={a.t}
@@ -233,15 +216,15 @@ export function OverviewPage() {
             />
             <KpiCard
               icon={Server}
-              label='判定为运行的虚拟机'
+              label='已导入 Codex 账号'
               value={
                 <>
-                  {running}
+                  {withToken}
                   {kpiSub(`/ ${vms.length}`)}
                 </>
               }
-              hint='分母：全部虚拟机'
-              ringPct={vms.length ? (running / vms.length) * 100 : 0}
+              hint='分母：全部账号记录'
+              ringPct={vms.length ? (withToken / vms.length) * 100 : 0}
               tone='good'
             />
             <KpiCard

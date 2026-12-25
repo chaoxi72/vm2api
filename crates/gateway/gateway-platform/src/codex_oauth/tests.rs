@@ -3053,6 +3053,7 @@ fn codex_native_compat_telemetry_headers_and_image_generation_call_stream() {
             client_features: Some(true),
             analytics: Some(true),
             ws_replay: Some(json!({"previous_response_id": "resp_prev_1"})),
+            ..CodexKernelOptions::default()
         },
         ..CodexKernelEnvelopeConfig::default()
     });

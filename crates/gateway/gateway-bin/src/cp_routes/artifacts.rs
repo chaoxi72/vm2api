@@ -10,15 +10,11 @@
 use super::CpRoutesState;
 use axum::Extension;
 use axum::body::Body;
-use axum::extract::State;
 use axum::response::Response;
 use axum::routing::{MethodRouter, get, post};
 use http::{HeaderValue, StatusCode, header};
 use serde_json::{Map, Value, json};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
-use uuid::Uuid;
 use vm2_crag::artifacts::{
     ArtifactError, PRODUCTS, build_purchased_craggemini_package,
     create_purchased_artifact_bundle_links, create_purchased_artifact_link,
@@ -28,7 +24,6 @@ use vm2_crag::artifacts::{
 use vm2_panel::auth::AuthContext;
 use vm2_panel::body::read_json_body;
 use vm2_panel::handlers::RequestMeta;
-use vm2_panel::handlers::keys::ensure_default_user_key;
 use vm2_panel::response::json as panel_json;
 use vm2_panel::routes::spec::Method;
 use vm2_panel::state::PanelState;
@@ -55,16 +50,6 @@ pub fn handlers() -> Vec<(Method, &'static str, MethodRouter<PanelState>)> {
             Method::Post,
             "/api/panel/artifacts/package",
             post(artifacts_package),
-        ),
-        (
-            Method::Get,
-            "/api/panel/codex-client",
-            get(codex_client_status),
-        ),
-        (
-            Method::Post,
-            "/api/panel/codex-client/download",
-            post(codex_client_download),
         ),
     ]
 }
@@ -335,259 +320,4 @@ async fn artifacts_package(
         }
         Err(err) => map_error(err),
     }
-}
-
-// --------------------------------------------------------------------------- managed Codex client
-
-const CODEX_CLIENT_PLATFORMS: &[(&str, &str, &str)] =
-    &[("windows-x86_64", "Windows x64", "codex.exe")];
-
-fn codex_client_root(cp: &CpRoutesState) -> PathBuf {
-    std::env::var_os("VM2API_CODEX_CLIENT_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| cp.project_root.join("share").join("codex"))
-}
-
-fn codex_client_binary(root: &Path, platform: &str) -> Option<PathBuf> {
-    let (_, _, filename) = CODEX_CLIENT_PLATFORMS
-        .iter()
-        .find(|(id, _, _)| *id == platform)?;
-    let platform_path = root.join(platform).join(filename);
-    if platform_path.is_file() {
-        return Some(platform_path);
-    }
-    None
-}
-
-fn codex_client_version(root: &Path) -> String {
-    for file in ["VERSION", "version.txt", "codex.version"] {
-        if let Ok(value) = std::fs::read_to_string(root.join(file)) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return value.to_owned();
-            }
-        }
-    }
-    "managed".to_owned()
-}
-
-fn request_base_url(cp: &CpRoutesState, meta: &RequestMeta) -> Option<String> {
-    cp.public_base_url
-        .clone()
-        .or_else(|| std::env::var("VM2API_PUBLIC_BASE_URL").ok())
-        .or_else(|| {
-            let host = meta.headers.get("host")?.trim();
-            if host.is_empty()
-                || host
-                    .chars()
-                    .any(|c| c.is_control() || c == '/' || c == '\\')
-            {
-                return None;
-            }
-            Some(format!(
-                "{}://{}",
-                if meta.encrypted { "https" } else { "http" },
-                host
-            ))
-        })
-        .map(|value| value.trim_end_matches('/').to_owned())
-}
-
-async fn codex_client_status(Extension(cp): Extension<Arc<CpRoutesState>>) -> Response {
-    let root = codex_client_root(&cp);
-    let version = codex_client_version(&root);
-    let platforms: Vec<Value> = CODEX_CLIENT_PLATFORMS
-        .iter()
-        .map(|(id, label, _)| {
-            json!({
-                "id": id,
-                "label": label,
-                "available": codex_client_binary(&root, id).is_some(),
-            })
-        })
-        .collect();
-    stamp_no_store_headers(panel_json(
-        StatusCode::OK,
-        &json!({ "ok": true, "data": { "product": "codex", "version": version, "platforms": platforms } }),
-    ))
-}
-
-async fn codex_client_download(
-    State(state): State<PanelState>,
-    Extension(cp): Extension<Arc<CpRoutesState>>,
-    Extension(auth): Extension<AuthContext>,
-    Extension(meta): Extension<RequestMeta>,
-    body: Body,
-) -> Response {
-    if !same_origin_ok(&auth, &meta, cp.public_base_url.as_deref()) {
-        return failure(StatusCode::FORBIDDEN, "codex_client_origin_required");
-    }
-    let Some(user_id) = auth.user_id.as_deref().filter(|id| !id.trim().is_empty()) else {
-        return failure(StatusCode::FORBIDDEN, "codex_client_user_required");
-    };
-    let parsed = match read_json_body(body, 4096).await {
-        Ok(value) => value,
-        Err(_) => return failure(StatusCode::BAD_REQUEST, "codex_client_request_invalid"),
-    };
-    let platform = parsed
-        .get("platform")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    if !CODEX_CLIENT_PLATFORMS
-        .iter()
-        .any(|(id, _, _)| *id == platform)
-    {
-        return failure(StatusCode::BAD_REQUEST, "codex_client_platform_invalid");
-    }
-    let root = codex_client_root(&cp);
-    let Some(binary) = codex_client_binary(&root, platform) else {
-        return failure(StatusCode::NOT_FOUND, "codex_client_unavailable");
-    };
-    let Some(data) = state.data.as_ref() else {
-        return failure(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "codex_client_store_unavailable",
-        );
-    };
-    let key = match ensure_default_user_key(&state, data, user_id).await {
-        Ok(key) => key,
-        Err(_) => {
-            return failure(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "codex_client_key_unavailable",
-            );
-        }
-    };
-    let Some(base_url) = request_base_url(&cp, &meta) else {
-        return failure(StatusCode::BAD_REQUEST, "codex_client_base_url_unavailable");
-    };
-    let version = codex_client_version(&root);
-    let download_id = Uuid::new_v4().simple().to_string();
-    let work_root = cp
-        .project_root
-        .join("data")
-        .join("codex-downloads")
-        .join(&download_id);
-    let archive = cp
-        .project_root
-        .join("data")
-        .join(format!("codex-{platform}-{version}-{download_id}.tar.gz"));
-    if tokio::fs::create_dir_all(&work_root).await.is_err() {
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "codex_client_staging_failed",
-        );
-    }
-
-    let binary_name = "codex.exe";
-    let linked_binary = work_root.join(binary_name);
-    let link_ok = std::fs::hard_link(&binary, &linked_binary)
-        .or_else(|_| std::fs::copy(&binary, &linked_binary).map(|_| ()))
-        .is_ok();
-    if !link_ok {
-        let _ = tokio::fs::remove_dir_all(&work_root).await;
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "codex_client_staging_failed",
-        );
-    }
-    let config = format!(
-        "# CLIProxyApi managed Codex configuration\nmodel_provider = \"openai\"\nopenai_base_url = \"{base_url}/v1\"\n"
-    );
-    let auth_json = format!(
-        "{{\"OPENAI_API_KEY\":{}}}\n",
-        serde_json::to_string(&key).unwrap_or_default()
-    );
-    if tokio::fs::write(work_root.join("config.toml"), config)
-        .await
-        .is_err()
-        || tokio::fs::write(work_root.join("auth.json"), auth_json)
-            .await
-            .is_err()
-    {
-        let _ = tokio::fs::remove_dir_all(&work_root).await;
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "codex_client_staging_failed",
-        );
-    }
-    let readme = format!(
-        "CLIProxyApi managed Codex {version}\r\n\r\nRun install.cmd from Command Prompt or install.ps1 from PowerShell.\r\nThe installer keeps this client isolated under %LOCALAPPDATA%\\CLIProxyApi\\Codex.\r\nThe package contains a user-scoped API key and is intended for this account only.\r\n"
-    );
-    let _ = tokio::fs::write(work_root.join("README.txt"), readme).await;
-    let cmd_script = "@echo off\r\nsetlocal\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0install.ps1\" %*\r\nexit /b %ERRORLEVEL%\r\n";
-    let ps_script = r#"$ErrorActionPreference = 'Stop'
-$PackageRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
-$InstallRoot = Join-Path $env:LOCALAPPDATA 'CLIProxyApi\Codex'
-New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
-Copy-Item (Join-Path $PackageRoot 'codex.exe') (Join-Path $InstallRoot 'codex.exe') -Force
-Copy-Item (Join-Path $PackageRoot 'config.toml') (Join-Path $InstallRoot 'config.toml') -Force
-Copy-Item (Join-Path $PackageRoot 'auth.json') (Join-Path $InstallRoot 'auth.json') -Force
-$env:CODEX_HOME = $InstallRoot
-Write-Host "CLIProxyApi Codex installed in $InstallRoot"
-& (Join-Path $InstallRoot 'codex.exe') @args
-exit $LASTEXITCODE
-"#;
-    if tokio::fs::write(work_root.join("install.cmd"), cmd_script)
-        .await
-        .is_err()
-        || tokio::fs::write(work_root.join("install.ps1"), ps_script)
-            .await
-            .is_err()
-    {
-        let _ = tokio::fs::remove_dir_all(&work_root).await;
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "codex_client_staging_failed",
-        );
-    }
-
-    let tar_status = Command::new("tar")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(&work_root)
-        .arg(".")
-        .status()
-        .await;
-    if !tar_status.is_ok_and(|status| status.success()) {
-        let _ = tokio::fs::remove_dir_all(&work_root).await;
-        let _ = tokio::fs::remove_file(&archive).await;
-        return failure(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "codex_client_archive_failed",
-        );
-    }
-    let bytes = match tokio::fs::read(&archive).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let _ = tokio::fs::remove_dir_all(&work_root).await;
-            let _ = tokio::fs::remove_file(&archive).await;
-            return failure(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "codex_client_archive_failed",
-            );
-        }
-    };
-    let _ = tokio::fs::remove_dir_all(&work_root).await;
-    let _ = tokio::fs::remove_file(&archive).await;
-    let mut response = Response::new(Body::from(bytes));
-    *response.status_mut() = StatusCode::OK;
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/gzip"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("no-referrer"),
-    );
-    if let Ok(value) = HeaderValue::from_str(&format!(
-        "attachment; filename=\"codex-{platform}-{version}.tar.gz\""
-    )) {
-        headers.insert(header::CONTENT_DISPOSITION, value);
-    }
-    response
 }

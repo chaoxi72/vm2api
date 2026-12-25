@@ -624,12 +624,13 @@ impl SchedulerEngine {
             }
         }
 
-        // Restore any skipped tickets at the FRONT of their priority deques in exact original FIFO order.
+        // Restore any skipped tickets at the FRONT of their priority deques without penalizing
+        // the caller's SFQ fair-queue round.
         if !skipped.is_empty() {
             let mut inner = queue.inner.lock();
             for ticket in skipped.into_iter().rev() {
                 if !ticket.tx.is_closed() && !ticket.is_claimed() {
-                    inner.push_front(ticket);
+                    inner.requeue_skipped(ticket);
                 }
             }
         }

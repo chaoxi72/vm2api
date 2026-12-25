@@ -33,7 +33,8 @@ mod unified_http;
 mod ws_codec;
 mod ws_session;
 
-pub(crate) use admission::PostgresInferenceAdmission;
+// Keep `admission` module available for explicit `/v1/admission/tickets` callers;
+// synchronous Codex inference uses in-memory fair queuing without per-turn PG writes.
 
 use agent_sessions::handle_agent_sessions_http;
 pub use auth_quota::{GatewayRateLimiter, resolve_origin_pool_id};

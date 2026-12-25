@@ -440,7 +440,7 @@ describe('P2-02: ProfileDropdown and CommandMenu RBAC filtering', () => {
       views: ['vm', 'keys'],
     }
     const html = renderToStaticMarkup(<CommandMenu />)
-    expect(html).toContain('虚拟机')
+    expect(html).toContain('Codex 账号')
     expect(html).toContain('密钥')
     expect(html).not.toContain('设置')
     expect(html).not.toContain('数据库')

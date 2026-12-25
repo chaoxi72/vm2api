@@ -21,6 +21,7 @@ const PREFIX: &str = "/v1/admission/tickets";
 const DEFAULT_TTL_MS: i64 = 10 * 60 * 1_000;
 const MAX_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
 const MAX_BODY_BYTES: usize = 256 * 1024;
+#[allow(dead_code)]
 const INFERENCE_TICKET_TTL_MS: i64 = 15 * 60 * 1_000;
 
 #[derive(Debug, Deserialize)]
@@ -125,20 +126,21 @@ fn ticket_id(path: &str) -> Option<&str> {
     (!id.is_empty() && id != "events").then_some(id)
 }
 
-/// PostgreSQL-backed lifecycle used by normal Codex inference turns. The public ticket endpoints
-/// and the automatic path share the same repository and state transitions, so a client can inspect
-/// the ticket while the scheduler is waiting without creating a second queue item.
+/// PostgreSQL-backed lifecycle reserved for explicit async admission ticket flows.
+#[allow(dead_code)]
 #[derive(Clone)]
 pub(crate) struct PostgresInferenceAdmission {
     store: Store,
 }
 
+#[allow(dead_code)]
 impl PostgresInferenceAdmission {
     pub(crate) fn new(store: Store) -> Self {
         Self { store }
     }
 }
 
+#[allow(dead_code)]
 fn is_codex_inference(ctx: &gateway_upstream::UnifiedRequestContext) -> bool {
     matches!(
         ctx.endpoint_kind,
@@ -147,6 +149,7 @@ fn is_codex_inference(ctx: &gateway_upstream::UnifiedRequestContext) -> bool {
     )
 }
 
+#[allow(dead_code)]
 fn string_field(body: &Value, name: &str) -> Option<String> {
     body.get(name)
         .and_then(Value::as_str)

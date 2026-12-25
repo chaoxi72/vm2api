@@ -4015,9 +4015,6 @@ impl WiredGatewayRuntime {
             Arc::clone(&crag_client),
             api_direct_client,
         )
-        .with_inference_admission(Arc::new(crate::proxy::PostgresInferenceAdmission::new(
-            codex_vm2_store.clone(),
-        )))
         .with_codex_client(codex_client)
         .with_codex_file_cache(Arc::clone(&store.cache))
         .with_gemini_client(gemini_client)

@@ -455,6 +455,8 @@ pub struct NodeMutable {
     pub idle_lru: BTreeSet<(u64, u64, ScopedSessionKey)>,
     pub online_roots: u32,
     pub rpm_ring: VecDeque<u64>,
+    /// GCRA smooth RPM pacer paired with `rpm_ring` to prevent cross-minute burst 429s.
+    pub rpm_gcra: crate::gcra::GcraPacer,
     /// Bounded top-4 most recent distinct sticky sessions on this node (for O(1) idle-first check).
     pub recent_sessions: SmallVec<[RecentStickSlot; 4]>,
     /// Bounded per-node read-only index of recently served OpenAI (`codex_vm`) conversations
@@ -616,6 +618,7 @@ impl Default for NodeMutable {
             idle_lru: BTreeSet::new(),
             online_roots: 0,
             rpm_ring: VecDeque::new(),
+            rpm_gcra: crate::gcra::GcraPacer::new(),
             recent_sessions: SmallVec::new(),
             codex_recent_sessions: HashMap::new(),
             sink_seq: 0,

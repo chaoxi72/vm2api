@@ -1033,7 +1033,7 @@ describe('Settings UX accessibility & destructive-outline conformance', () => {
     expect(backupHtml).toContain('border-destructive/45')
 
     const aboutHtml = renderWithClient(<AboutPane />)
-    expect(aboutHtml).toContain('复制命令')
-    expect(aboutHtml).toContain('sudo bash -s -- upgrade')
+    expect(aboutHtml).toContain('CLIProxyApi')
+    expect(aboutHtml).toContain('docker compose up -d --build')
   })
 })

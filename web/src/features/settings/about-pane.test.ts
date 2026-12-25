@@ -1,55 +1,16 @@
 import { createElement } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { execFileSync } from 'node:child_process'
-import * as fs from 'node:fs'
-import { readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { AboutPane } from './about-pane'
 import {
   geminiHostUpgradeHint,
-  maintenanceQueryOptions,
-  type MaintenanceStatus,
+  type MaintenanceSnapshot,
 } from './gemini-maintenance'
-import {
-  changelogQueryOptions,
-  versionQueryOptions,
-  type ReleaseStatus,
-} from './queries'
 
-function renderStatus(
-  overrides: Partial<ReleaseStatus>,
-  host?: MaintenanceStatus
-) {
+function renderAbout() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
-  })
-  if (host) client.setQueryData(maintenanceQueryOptions.queryKey, host)
-  client.setQueryData(versionQueryOptions().queryKey, {
-    current: '1.3.179',
-    current_tag: 'v1.3.179',
-    latest: '1.3.179',
-    latest_tag: 'v1.3.179',
-    update_available: false,
-    check_status: 'ok',
-    html_url: '',
-    published_at: null,
-    name: null,
-    notes: '',
-    needs_wrap_cli_sync: false,
-    upgrade_command: '',
-    check_command: '',
-    repo: 'dofastted/vm2api',
-    source_error: null,
-    changelog: [],
-    ...overrides,
-  })
-  client.setQueryData(changelogQueryOptions().queryKey, {
-    current: '1.3.179',
-    current_tag: 'v1.3.179',
-    entries: [],
   })
   try {
     return renderToStaticMarkup(
@@ -60,327 +21,55 @@ function renderStatus(
   }
 }
 
-describe('release check display', () => {
-  it('never labels a failed check as up to date (including older API responses)', () => {
-    const html = renderStatus({ source_error: 'github_http_503' })
-    expect(html).not.toContain('已是最新')
-    expect(html).toContain('检查失败')
-  })
-
-  it('does not advertise a cached update or enable upgrade when refresh failed', () => {
-    const html = renderStatus({
-      source_error: 'offline',
-      update_available: true,
-      latest_tag: 'v1.3.180',
-    })
-    expect(html).not.toContain('有更新')
-    expect(html).not.toContain('已是最新')
-    expect(html).toMatch(
-      /<button[^>]*disabled=""[^>]*>(?:(?!<\/button>)[\s\S])*从面板发起/
-    )
-  })
-
-  it('continues to show successful up-to-date and newer-release results', () => {
-    expect(renderStatus({})).toContain('已是最新')
-    expect(
-      renderStatus({ update_available: true, latest_tag: 'v1.3.180' })
-    ).toContain('有更新')
-  })
-
-  it('describes cluster slot refresh with kin-worker / kin-egress instead of obsolete Go telemetry', () => {
-    const html = renderStatus({})
-    expect(html).toContain('kin-worker / kin-egress')
-    expect(html).not.toContain('Go 遥测')
-  })
-
-  it('keeps the slot rebuild dialogs free of the retired Go telemetry wording', () => {
-    for (const file of [
-      '../fleet/fleet-dialogs.tsx',
-      '../vm/detail-page.tsx',
-      '../vm/vm-slot-dialogs.tsx',
-    ]) {
-      const source = readFileSync(new URL(file, import.meta.url), 'utf8')
-      expect(source, file).not.toMatch(/Go\s+遥测/)
-    }
-  })
-
-  it('uses kernel sync copy instead of legacy wrap-cli wording while noting the compatible API route', () => {
-    const html = renderStatus({ needs_wrap_cli_sync: true })
-    expect(html).toContain('需要重装槽内 kernel')
-    expect(html).toContain('/api/panel/wrap-cli/sync')
-    expect(html).not.toContain('>wrap-cli/sync<')
-  })
-
-  it('surfaces changelog load error instead of showing empty release notes copy', async () => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, retryOnMount: false } },
-    })
-    client.setQueryData(versionQueryOptions().queryKey, {
-      current: '1.3.179',
-      current_tag: 'v1.3.179',
-      latest: '1.3.179',
-      latest_tag: 'v1.3.179',
-      update_available: false,
-      check_status: 'ok',
-      html_url: '',
-      published_at: null,
-      name: null,
-      notes: '',
-      needs_wrap_cli_sync: false,
-      upgrade_command: '',
-      check_command: '',
-      repo: 'dofastted/vm2api',
-      source_error: null,
-      changelog: [],
-    })
-    await client.prefetchQuery({
-      queryKey: changelogQueryOptions().queryKey,
-      queryFn: () => Promise.reject(new Error('changelog 502')),
-      retry: false,
-    })
-    try {
-      const html = renderToStaticMarkup(
-        createElement(QueryClientProvider, { client }, createElement(AboutPane))
-      )
-      expect(html).toContain('role="alert"')
-      expect(html).toContain('无法读取 Changelog：changelog 502')
-      expect(html).not.toContain('没有比当前版本更新的条目')
-    } finally {
-      client.clear()
-    }
-  })
-
-  it('shows common failure causes and log command when an in-panel upgrade failed', () => {
-    const html = renderStatus({
-      update_available: true,
-      latest: '2.0.149',
-      latest_tag: 'v2.0.149',
-      upgrade: {
-        state: 'failed',
-        target: 'v2.0.149',
-        exit_code: 1,
-        log_command: 'docker logs vm2api-upgrade-vm2api',
-      },
-    })
-    expect(html).toContain('更新失败（v2.0.149）')
-    expect(html).toContain('GHCR')
-    expect(html).toContain('docker-compose.yml')
-    expect(html).toContain('docker logs vm2api-upgrade-vm2api')
-  })
-
-  // An in-panel upgrade is running and every version poll since `lastSuccessMs` ago has failed with a 502.
-  async function renderUpgradePollError(lastSuccessMs: number) {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, retryOnMount: false } },
-    })
-    client.setQueryData(
-      versionQueryOptions().queryKey,
-      {
-        current: '2.0.148',
-        current_tag: 'v2.0.148',
-        latest: '2.0.149',
-        latest_tag: 'v2.0.149',
-        update_available: true,
-        check_status: 'ok',
-        html_url: '',
-        published_at: null,
-        name: null,
-        notes: '',
-        needs_wrap_cli_sync: false,
-        upgrade_command: '',
-        check_command: '',
-        repo: 'dofastted/vm2api',
-        source_error: null,
-        changelog: [],
-        upgrade: {
-          state: 'running',
-          target: 'v2.0.149',
-          exit_code: null,
-          log_command: 'docker logs vm2api-upgrade-vm2api',
-        },
-      },
-      { updatedAt: lastSuccessMs }
-    )
-    client.setQueryData(changelogQueryOptions().queryKey, {
-      current: '2.0.148',
-      current_tag: 'v2.0.148',
-      entries: [],
-    })
-    await client.prefetchQuery({
-      queryKey: versionQueryOptions().queryKey,
-      queryFn: () => Promise.reject(new Error('HTTP 502')),
-      retry: false,
-    })
-    try {
-      return renderToStaticMarkup(
-        createElement(QueryClientProvider, { client }, createElement(AboutPane))
-      )
-    } finally {
-      client.clear()
-    }
-  }
-
-  it('treats transient version polling errors during an active upgrade as restarting instead of check failure', async () => {
-    const html = await renderUpgradePollError(Date.now())
-    expect(html).toContain('正在更新到 v2.0.149')
-    expect(html).toContain('控制面正在重启')
-    expect(html).toContain('502')
-    expect(html).not.toContain('检查失败')
-  })
-
-  it('stops calling polling errors a restart once the control plane has been unreachable for over five minutes', async () => {
-    const html = await renderUpgradePollError(Date.now() - 6 * 60 * 1000)
-    expect(html).toContain('正在更新到 v2.0.149')
-    // both the error alert (with its message) and the "GitHub 最新" badge come back
-    expect(html).toContain('无法读取版本')
-    expect(html.split('检查失败').length - 1).toBe(2)
-    expect(html).not.toContain('控制面正在重启')
-  })
-
-  it('does not tell source installs that the in-panel upgrade leaves docker-compose.yml alone', () => {
-    const html = renderStatus({
-      update_available: true,
-      latest: '2.0.149',
-      latest_tag: 'v2.0.149',
-      upgrade: {
-        state: 'failed',
-        target: 'v2.0.149',
-        exit_code: 1,
-        log_command: 'docker logs vm2api-upgrade-vm2api',
-      },
-    })
-    expect(html).toContain('镜像安装的面板升级不会更新')
-    expect(html).not.toContain('（面板升级不会更新')
-  })
-})
-
-function hostSnapshot(
-  host: string | null,
-  extra: Record<string, unknown> = {}
-): MaintenanceStatus {
-  return {
-    available: true,
-    install_dir: '/srv/vm2api',
-    service: { installed: true, active: true },
-    payload: {
-      state: 'installed',
-      version: '0.6.52',
-      cli_version: '1.6.0',
-      activation_required: false,
-      issue: null,
-    },
-    releases: [],
-    rollback: { available: false, version: null },
-    checks: [],
-    job: null,
-    host_bundle_version: host,
-    control_plane_version: '2.0.262',
-    ...extra,
-  } as MaintenanceStatus
-}
-
-const unreachable = (host_installed?: boolean | null): MaintenanceStatus => ({
-  available: false,
-  bootstrap_required: true,
-  code: 'gemini_maintenance_unavailable',
-  ...(host_installed === undefined ? {} : { host_installed }),
-})
-
-const upgraded = (state: 'running' | 'succeeded' | 'failed' = 'succeeded') => ({
-  upgrade: {
-    state,
-    target: 'v2.0.262',
-    exit_code: state === 'succeeded' ? 0 : null,
-    log_command: 'docker logs vm2api-upgrade-vm2api',
+const hostSnapshot = (
+  version: string,
+  extra: Partial<MaintenanceSnapshot> = {}
+): MaintenanceSnapshot => ({
+  available: true,
+  install_dir: '/srv/vm2api',
+  service: { installed: true, active: true },
+  payload: {
+    state: 'installed',
+    version: '0.6.49',
+    cli_version: '1.6.0',
+    activation_required: false,
+    issue: null,
   },
+  checks: [],
+  host_bundle_version: version,
+  control_plane_version: '2.0.262',
+  releases: [],
+  rollback: { available: false, version: null },
+  job: null,
+  ...extra,
 })
 
-describe('Google host notice in the panel upgrade result', () => {
-  it('says the host is behind and gives the command for the real directory', () => {
-    for (const state of ['succeeded', 'failed'] as const) {
-      const html = renderStatus(upgraded(state), hostSnapshot('2.0.261'))
-      expect(html).toContain('Google 宿主还没更新')
-      expect(html).toContain('v2.0.261')
-      expect(html).toContain('cd /srv/vm2api')
-      expect(html).toContain('prepare-gemini --dir /srv/vm2api')
-      expect(html).not.toContain('/opt/vm2api')
+describe('local-only AboutPane', () => {
+  it('renders CLIProxyApi local product info without remote release checks', () => {
+    const html = renderAbout()
+    expect(html).toContain('关于 CLIProxyApi')
+    expect(html).toContain('本地控制面')
+    expect(html).toContain('远程版本检查已关闭')
+    expect(html).toContain('docker compose up -d --build')
+    expect(html).not.toContain('github.com/dofastted/vm2api')
+    expect(html).not.toContain('从面板发起')
+  })
+})
+
+describe('geminiHostUpgradeHint helper', () => {
+  it('reports outdated when host version lags control plane and stays quiet when aligned', () => {
+    const outdated = geminiHostUpgradeHint(hostSnapshot('2.0.261'), false)
+    expect(outdated?.kind).toBe('outdated')
+    if (outdated?.kind === 'outdated') {
+      expect(outdated.command).toContain('/srv/vm2api')
     }
+
+    const current = geminiHostUpgradeHint(hostSnapshot('2.0.262'), false)
+    expect(current).toBeNull()
   })
 
-  it('stays quiet when current, not installed, still upgrading or never upgraded', () => {
-    for (const html of [
-      renderStatus(upgraded(), hostSnapshot('2.0.262')),
-      renderStatus(upgraded(), unreachable(false)),
-      renderStatus(upgraded('running'), hostSnapshot('2.0.261')),
-      renderStatus({}, hostSnapshot('2.0.261')),
-    ]) {
-      expect(html).not.toContain('Google 宿主')
-    }
-  })
-
-  it('says it cannot tell, never that a command is needed', () => {
-    for (const host of [
-      unreachable(true),
-      unreachable(null),
-      hostSnapshot('2.0.261', { control_plane_version: null }),
-    ]) {
-      const html = renderStatus(upgraded(), host)
-      expect(html).toContain('无法确认')
-      expect(html).not.toContain('还没更新')
-      expect(html).not.toContain('prepare-gemini')
-    }
-    expect(renderStatus(upgraded(), unreachable(true))).toContain(
-      'systemctl status vm2api-gemini-maintenance.service'
-    )
+  it('returns unknown when query failed and null when older control plane omits field', () => {
     expect(geminiHostUpgradeHint(undefined, true)?.kind).toBe('unknown')
-  })
-
-  it('ignores an answer without the new field (older control plane)', () => {
-    expect(renderStatus(upgraded(), unreachable())).not.toContain('Google 宿主')
     expect(geminiHostUpgradeHint(undefined, false)).toBeNull()
   })
-
-  it('does not guess the directory when the host does not report it', () => {
-    const html = renderStatus(
-      upgraded(),
-      hostSnapshot('2.0.261', { install_dir: null })
-    )
-    expect(html).toContain('Google 宿主还没更新')
-    expect(html).not.toContain('prepare-gemini')
-    expect(html).not.toContain('/opt/vm2api')
-  })
-
-  it.skipIf(process.platform === 'win32')(
-    'never runs an installer that the upgrade failed to replace',
-    () => {
-      const dir = fs.mkdtempSync(join(tmpdir(), 'gemini-hint-'))
-      try {
-        fs.mkdirSync(join(dir, 'deploy'))
-        fs.writeFileSync(join(dir, 'deploy/install.sh'), 'echo "old $*"\n')
-        fs.writeFileSync(
-          join(dir, 'curl'),
-          '#!/bin/sh\necho \'echo "downloaded $*"\' > "$4"\n',
-          { mode: 0o755 }
-        )
-        const hint = geminiHostUpgradeHint(
-          hostSnapshot('2.0.261', { install_dir: dir }),
-          false
-        )
-        if (hint?.kind !== 'outdated' || !hint.command) {
-          throw new Error('expected a command')
-        }
-        const output = execFileSync(
-          'bash',
-          ['-c', `sudo() { "$@"; }\n${hint.command}`],
-          {
-            encoding: 'utf8',
-            env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
-          }
-        )
-        expect(output).toBe(`downloaded prepare-gemini --dir ${dir}\n`)
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true })
-      }
-    }
-  )
 })

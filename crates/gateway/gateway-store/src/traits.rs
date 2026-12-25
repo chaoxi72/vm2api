@@ -169,6 +169,24 @@ pub trait AuthStore: Send + Sync {
         })
     }
 
+    /// Adjust a key's one-minute TPM bucket by a signed delta (`< 0` refunds unused estimate,
+    /// `> 0` adds actual overage), clamped at zero.
+    async fn adjust_tpm(&self, _key_id: &str, _reset_at_ms: u64, _delta: i64) {}
+
+    /// Track an in-flight ingress TPM reservation keyed by `request_id` for single-shot
+    /// reconciliation when upstream execution finishes or fails before commit.
+    fn register_tpm_reservation(
+        &self,
+        _request_id: &str,
+        _key_id: &str,
+        _reserved_tokens: u64,
+        _reset_at_ms: u64,
+    ) {
+    }
+
+    /// Reconcile a registered TPM reservation once against `actual_tokens` (`0` = full refund).
+    async fn reconcile_tpm_reservation(&self, _request_id: &str, _actual_tokens: u64) {}
+
     async fn rollback_rpm(&self, _key_id: &str, _reset_at_ms: u64) {}
 
     async fn rollback_rpm_reservation(&self, key_id: &str, reservation: RpmReservation) {

@@ -488,6 +488,106 @@ return {1, next, current_bucket}
         })
     }
 
+    /// Adjust a key's TPM bucket by a signed `delta` (`< 0` refunds unused estimate,
+    /// `> 0` charges actual overage), clamped at zero.
+    pub(super) async fn adjust_tpm_impl(&self, key_id: &str, reset_at_ms: u64, delta: i64) {
+        if key_id.is_empty() || delta == 0 || reset_at_ms < WIN_SEC * 1_000 {
+            return;
+        }
+        let bucket = (reset_at_ms / 1_000 / WIN_SEC).saturating_sub(1);
+        if let Some(mut conn) = self.cache.state_redis_connection() {
+            const SCRIPT: &str = r#"
+local key = KEYS[1]
+local delta = tonumber(ARGV[1])
+local raw = redis.call('GET', key)
+if not raw and delta <= 0 then return 0 end
+local cur = tonumber(raw or '0') or 0
+local next = cur + delta
+if next < 0 then next = 0 end
+if next == 0 then
+  redis.call('DEL', key)
+else
+  redis.call('SET', key, tostring(next), 'EX', 120)
+end
+return next
+"#;
+            let adjusted: Option<i64> = self
+                .cache
+                .state_redis_op(async {
+                    redis::cmd("EVAL")
+                        .arg(SCRIPT)
+                        .arg(1)
+                        .arg(self.tpm_key(key_id, bucket))
+                        .arg(delta)
+                        .query_async(&mut conn)
+                        .await
+                })
+                .await;
+            if adjusted.is_some() {
+                return;
+            }
+        }
+        let local_key = format!("tpm:key:{key_id}:{bucket}");
+        if delta < 0 {
+            let refund = delta.unsigned_abs().min(u32::MAX as u64) as u32;
+            if let Some(mut entry) = self.local_rpm.get_mut(&local_key) {
+                entry.0 = entry.0.saturating_sub(refund);
+            }
+        } else {
+            let extra = (delta as u64).min(u32::MAX as u64) as u32;
+            let expires_at_ms = reset_at_ms.saturating_add(WIN_SEC * 1_000);
+            let mut entry = self
+                .local_rpm
+                .entry(local_key)
+                .or_insert((0, expires_at_ms));
+            entry.0 = entry.0.saturating_add(extra);
+        }
+    }
+
+    pub(super) fn register_tpm_reservation_impl(
+        &self,
+        request_id: &str,
+        key_id: &str,
+        reserved_tokens: u64,
+        reset_at_ms: u64,
+    ) {
+        if request_id.is_empty() || key_id.is_empty() || reserved_tokens == 0 {
+            return;
+        }
+        if self.tpm_reservations.len() >= MAX_LOCAL_RPM_ENTRIES {
+            let cutoff = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            self.tpm_reservations
+                .retain(|_, (_, _, reset)| *reset + WIN_SEC * 1_000 > cutoff);
+        }
+        self.tpm_reservations.insert(
+            request_id.to_owned(),
+            (key_id.to_owned(), reserved_tokens, reset_at_ms),
+        );
+    }
+
+    pub(super) async fn reconcile_tpm_reservation_impl(
+        &self,
+        request_id: &str,
+        actual_tokens: u64,
+    ) {
+        if request_id.is_empty() {
+            return;
+        }
+        let Some((_, (key_id, reserved, reset_at_ms))) = self.tpm_reservations.remove(request_id)
+        else {
+            return;
+        };
+        let delta = (actual_tokens as i128)
+            .saturating_sub(reserved as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+        if delta != 0 {
+            self.adjust_tpm_impl(&key_id, reset_at_ms, delta).await;
+        }
+    }
+
     // Reads stay read-only. Pipeline the likely GET with TIME, and discard
     // the speculative value if the server is in a different window.
     async fn redis_rpm_count(&self, key_id: &str, now_ms: u64) -> Option<(u64, u32)> {
@@ -746,5 +846,66 @@ return {1, next, current_bucket}
             None => 0,
         };
         (key_cnt, user_cnt)
+    }
+}
+
+#[cfg(test)]
+mod tpm_reconciliation_tests {
+    use super::*;
+    use crate::auth::AuthStoreConfig;
+    use crate::cache::{GatewayCache, GatewayCacheConfig};
+    use crate::db::{StoreDatabase, build_pg_pool};
+    use crate::traits::AuthStore;
+
+    fn local_store() -> Arc<GatewayAuthStore> {
+        let pool = build_pg_pool("postgres://127.0.0.1:5432/unused", 1).unwrap();
+        let db = StoreDatabase::Postgres(pool);
+        let cache = Arc::new(GatewayCache::new(GatewayCacheConfig::default()));
+        GatewayAuthStore::new(db, cache, AuthStoreConfig::default())
+    }
+
+    #[tokio::test]
+    async fn two_phase_tpm_reconciles_overestimate_and_refunds_precommit_failure() {
+        let store = local_store();
+        let now_ms = 1_700_000_000_000u64;
+        let limit = 10_000u64;
+
+        // Reserve 8_500 tokens at ingress.
+        let r1 = store
+            .check_and_incr_tpm("key-1", limit, 8_500, now_ms)
+            .await
+            .unwrap();
+        assert!(r1.allowed);
+        assert_eq!(r1.current, 8_500);
+        store.register_tpm_reservation("req-1", "key-1", 8_500, r1.reset_at_ms);
+
+        // Second request needing 3_000 tokens is blocked while 8_500 is reserved.
+        let blocked = store
+            .check_and_incr_tpm("key-1", limit, 3_000, now_ms)
+            .await
+            .unwrap();
+        assert!(!blocked.allowed);
+
+        // Actual upstream usage was only 500 tokens -> 8_000 refunded.
+        store.reconcile_tpm_reservation("req-1", 500).await;
+        // Calling reconcile a second time is strictly a no-op.
+        store.reconcile_tpm_reservation("req-1", 0).await;
+
+        let r2 = store
+            .check_and_incr_tpm("key-1", limit, 3_000, now_ms)
+            .await
+            .unwrap();
+        assert!(r2.allowed);
+        assert_eq!(r2.current, 3_500);
+        store.register_tpm_reservation("req-2", "key-1", 3_000, r2.reset_at_ms);
+
+        // Pre-commit failure refunds full 3_000 reservation back to 500.
+        store.reconcile_tpm_reservation("req-2", 0).await;
+        let r3 = store
+            .check_and_incr_tpm("key-1", limit, 9_500, now_ms)
+            .await
+            .unwrap();
+        assert!(r3.allowed);
+        assert_eq!(r3.current, 10_000);
     }
 }

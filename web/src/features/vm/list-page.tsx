@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Link } from '@tanstack/react-router'
+import { Link, useNavigate } from '@tanstack/react-router'
 import { VIEW_TITLES } from '@/config/nav'
 import { extensionForRole } from '@/extensions/registry'
 import {
@@ -16,7 +16,6 @@ import {
   ArrowUpNarrowWide,
   CheckSquare,
   Hash,
-  Import,
   LayoutList,
   Network,
   Plus,
@@ -49,7 +48,6 @@ import {
   type SupplierFilterValue,
 } from '@/features/afo/types'
 import { capabilitiesFor } from '@/features/auth/capabilities'
-import { CodexClientDownloadCard } from '@/features/codex-client-download'
 import { VmListSkeleton } from '@/features/vm/list-skeleton'
 import {
   OnceOpened,
@@ -70,7 +68,6 @@ import {
   type VmSortKey,
 } from '@/features/vm/vm-table'
 import { VmWriteGuard } from '@/features/vm/vm-write-guard'
-import { GeminiListNotice } from './gemini-list-notice'
 import {
   listShortcut,
   readListViewState,
@@ -87,7 +84,7 @@ import type { OpenSlot, SlotSection } from './vm-brief-parts'
 import { VmColumnSettings } from './vm-column-settings'
 import './vm-editorial.css'
 import { renderVmListDialogs, useVmListDialogs } from './vm-list-dialogs'
-import { VmKpiBand, VmPlatformTabs, VmPosture } from './vm-posture'
+import { VmKpiBand, VmPosture } from './vm-posture'
 import { VM_SORTS } from './vm-sort-options'
 import { colAllowed, colLabel, useTableColumns } from './vm-table-columns'
 import {
@@ -186,7 +183,7 @@ export function VmListEmptyState({
   if (hasSlots) {
     return (
       <EmptyState
-        reason='没有符合当前筛选的槽位。'
+        reason='没有符合当前筛选的账号。'
         actionLabel='清除筛选'
         onAction={onClearFilters}
       />
@@ -194,8 +191,8 @@ export function VmListEmptyState({
   }
   return (
     <EmptyState
-      reason='暂无槽位，创建一个开始使用。'
-      actionLabel={canCreate ? '创建' : undefined}
+      reason='暂无 Codex 账号，点击导入一个开始使用。'
+      actionLabel={canCreate ? '导入账号' : undefined}
       onAction={canCreate ? onCreate : undefined}
     />
   )
@@ -216,8 +213,6 @@ export function VmListPage({
     me,
     vmsQ,
     gemini,
-    geminiInventory,
-    geminiNeedsMaintenance,
     isAdmin,
     readOnly,
     vms,
@@ -300,7 +295,7 @@ export function VmListPage({
   }, [vmsLoaded, cards, restoreY])
   useEffect(() => {
     if (typeof document !== 'undefined') {
-      document.title = `${VIEW_TITLES.vm} · vm2api`
+      document.title = `${VIEW_TITLES.vm} · CLIProxyApi`
     }
   }, [])
   const [showSlotCode, setShowSlotCode] = useBoolFlag(
@@ -354,8 +349,9 @@ export function VmListPage({
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
   }, [])
+  const navigate = useNavigate()
   const dialogs = useVmListDialogs()
-  const { openCreate, openReset, openDelete } = dialogs
+  const { openReset, openDelete } = dialogs
   const poolQueue = readOnly ? undefined : vmsQ.data?.pool_queue
   // 槽位由服务端统一维护，普通用户只查看被分配的槽位。
   const canCreate = me.data?.role === 'admin'
@@ -541,34 +537,17 @@ export function VmListPage({
             ))}
           </div>
         </div>
-        {isAdmin || canCreate ? (
+        {canCreate ? (
           <div className='acts'>
-            {isAdmin ? (
-              <Button asChild size='sm' variant='outline'>
-                <Link
-                  to='/import'
-                  search={{ tab: 'gemini' }}
-                  aria-label='导入 Gemini'
-                >
-                  <Import />
-                  <span className='tx'>导入 Gemini</span>
-                </Link>
-              </Button>
-            ) : null}
-            {canCreate ? (
-              <Button size='sm' aria-label='创建槽位' onClick={openCreate}>
+            <Button asChild size='sm' aria-label='导入 Codex 账号'>
+              <Link to='/import' search={{ tab: undefined }}>
                 <Plus />
-                <span className='tx'>创建槽位</span>
-              </Button>
-            ) : null}
+                <span className='tx'>导入 Codex 账号</span>
+              </Link>
+            </Button>
           </div>
         ) : null}
       </header>
-      {me.data?.role === 'user' ? (
-        <div className='mt-4'>
-          <CodexClientDownloadCard />
-        </div>
-      ) : null}
       <QueryGate
         loading={
           kind === 'gemini'
@@ -581,25 +560,12 @@ export function VmListPage({
         onRetry={() => void vmsQ.refetch()}
         skeleton={<VmListSkeleton />}
       >
-        <VmPlatformTabs
-          vms={supplierScoped}
-          kind={kind}
-          showGoogle={isAdmin}
-          onChange={changeKind}
-        />
-        <GeminiListNotice
-          kind={kind}
-          isAdmin={isAdmin}
-          failed={gemini.isError}
-          inventory={geminiInventory}
-          needsMaintenance={Boolean(geminiNeedsMaintenance)}
-        />
         {mode === 'brief' ? (
           <VmPosture
             vms={scoped}
             kind={kind}
             filter={filter}
-            showGoogle={isAdmin}
+            showGoogle={false}
             onFilter={changeFilter}
             onPlatform={changeKind}
             summary={summary}
@@ -614,7 +580,7 @@ export function VmListPage({
             summary={summary ?? (readOnly ? null : undefined)}
           />
         )}
-        <search aria-label='筛选槽位' className='ve-tool'>
+        <search aria-label='筛选账号' className='ve-tool'>
           <div className='find'>
             <Search aria-hidden />
             <Input
@@ -625,12 +591,12 @@ export function VmListPage({
               data-1p-ignore
               data-lpignore='true'
               data-bwignore
-              aria-label='搜索槽位'
+              aria-label='搜索账号'
               aria-keyshortcuts='/'
               placeholder={
                 readOnly
                   ? '搜索编号、邮箱、名称'
-                  : '搜索编号、邮箱、供应商、代理'
+                  : '搜索编号、邮箱、名称、代理'
               }
               value={q}
               onChange={(e) => {
@@ -828,7 +794,9 @@ export function VmListPage({
                   if (platform) changeKind('all')
                 })
               }
-              onCreate={openCreate}
+              onCreate={() =>
+                void navigate({ to: '/import', search: { tab: undefined } })
+              }
             />
           ) : isTree ? (
             <Suspense fallback={<Skeleton className='h-96 w-full' />}>

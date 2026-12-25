@@ -8,6 +8,7 @@ pub mod delta;
 pub mod engine;
 pub mod events;
 pub mod execution;
+pub mod gcra;
 pub mod health;
 pub mod health_shadow;
 pub mod idle_first;

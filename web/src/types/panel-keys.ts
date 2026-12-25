@@ -139,6 +139,7 @@ export type ApiKeyItem = {
   quota_usd?: number
   quota_usd_used?: number
   rpm?: number
+  tpm?: number
   expires_at?: string | null
   created_at?: string
   updated_at?: string

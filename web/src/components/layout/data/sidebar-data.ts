@@ -2,32 +2,23 @@ import { canOpenPath, normalizeMeViews } from '@/config/nav'
 import { extensions } from '@/extensions/registry'
 import type { WebExtension } from '@/extensions/types'
 import {
-  Boxes,
   Cable,
   ChartColumn,
-  Cpu,
-  Database,
   Download,
-  HardDrive,
-  History,
   KeyRound,
-  Layers,
   LayoutDashboard,
-  MessageSquareText,
   Network,
-  Puzzle,
   ScrollText,
-  Send,
   Server,
   Settings,
-  ShieldAlert,
-  Sparkles,
+  Users,
 } from 'lucide-react'
 import { isMobileViewport } from '@/lib/mobile-viewport'
 import type { NavGroup, SidebarData } from '../types'
 
-// 监控组对应 claude-code-hub 的 仪表盘 / 使用记录：
-// 总览看集群健康，统计看趋势与排行，日志看逐条请求。账号限额在虚拟机列表的用量窗口。
+// 精简后的 Codex 优先侧栏：
+// 管理员聚焦总览/统计/日志、Codex 账号与池/代理、用户与密钥及设置；
+// 普通用户按 /me 视图仅看到「接入与密钥」「统计」「日志」。
 const ALL_GROUPS: NavGroup[] = [
   {
     title: '监控',
@@ -38,35 +29,20 @@ const ALL_GROUPS: NavGroup[] = [
     ],
   },
   {
-    title: '资源',
+    title: 'Codex 资源',
     items: [
-      { title: '集群', url: '/cluster', icon: Boxes },
-      { title: '机器', url: '/machines', icon: HardDrive },
-      { title: '虚拟机', url: '/vm', icon: Server },
-      { title: '账号生命周期', url: '/lifecycles', icon: History },
-      { title: '导入', url: '/import', icon: Download },
+      { title: 'Codex 账号', url: '/vm', icon: Server },
+      { title: '导入账号', url: '/import', icon: Download },
       { title: '分组池', url: '/pools', icon: Network },
-      { title: '规格', url: '/specs', icon: Cpu },
-      { title: '代理', url: '/proxies', icon: Cable },
+      { title: '代理池', url: '/proxies', icon: Cable },
     ],
   },
   {
-    title: '协议',
+    title: '接入与系统',
     items: [
-      { title: '模型', url: '/models', icon: Sparkles },
-      { title: '风险审计', url: '/risk', icon: ShieldAlert },
-      { title: 'system提示词', url: '/system', icon: MessageSquareText },
-      { title: 'API', url: '/api', icon: Send },
-      { title: '密钥', url: '/keys', icon: KeyRound },
-    ],
-  },
-  {
-    title: '系统',
-    items: [
+      { title: '接入与密钥', url: '/keys', icon: KeyRound },
+      { title: '用户', url: '/users', icon: Users },
       { title: '设置', url: '/settings', icon: Settings },
-      { title: '插件', url: '/plugins', icon: Puzzle },
-      { title: '内核', url: '/wrap', icon: Layers },
-      { title: '数据库', url: '/database', icon: Database },
     ],
   },
 ]
@@ -120,16 +96,19 @@ export function visibleNavGroups(
 }
 
 /**
- * Landing page for a role: 总览, else 虚拟机, else its first sidebar page.
- * On a phone 待办 comes first.
+ * Landing page for a role: 总览, else 接入与密钥, else Codex 账号, else its first sidebar page.
+ * On a phone 待办 comes first when the account has `vm` access.
  */
 export function homePathFor(
   views?: readonly string[] | null,
   mobile = isMobileViewport()
 ): string {
-  const preferred = [...(mobile ? ['/todo'] : []), '/overview', '/vm'].find(
-    (path) => canOpenPath(views, path)
-  )
+  const preferred = [
+    ...(mobile ? ['/todo'] : []),
+    '/overview',
+    '/keys',
+    '/vm',
+  ].find((path) => canOpenPath(views, path))
   if (preferred) return preferred
   const first = navGroupsFor(views)[0]?.items[0]?.url
   return first ? String(first) : '/login'

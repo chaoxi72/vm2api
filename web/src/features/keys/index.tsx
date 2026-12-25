@@ -69,6 +69,7 @@ import {
   maskApiKeyItem,
   plaintextFromPayload,
 } from './key-format'
+import { CodexConnectCard } from './codex-connect-card'
 import { ICON, KeyPlatformIcon, RowIcon } from './key-icons'
 import type { KeyDraft } from './key-payload'
 import { KeyRevealDialog, type RevealedKey } from './key-reveal-dialog'
@@ -639,6 +640,10 @@ export function KeysPage({
         </>
       }
     >
+      <CodexConnectCard
+        keys={keys}
+        defaultConcurrency={q.data?.default_key_concurrency}
+      />
       <QueryGate
         loading={q.isLoading}
         error={q.error}

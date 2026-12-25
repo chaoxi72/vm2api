@@ -11,11 +11,6 @@ pub const ROUTES: &[RouteSpec] = &[
         .same_origin()
         .download()
         .done(),
-    get("/api/panel/codex-client").done(),
-    post("/api/panel/codex-client/download")
-        .same_origin()
-        .download()
-        .done(),
     get("/api/panel/crag-shop/access-pass").done(),
     get("/api/panel/crag-shop/activation-targets").done(),
     get("/api/panel/crag-shop/device/orders").public().done(),

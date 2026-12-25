@@ -33,8 +33,8 @@ export const VIEW_TITLES: Record<ViewId, string> = {
   overview: '总览',
   cluster: '集群',
   machines: '机器',
-  vm: '虚拟机',
-  import: '导入',
+  vm: 'Codex 账号',
+  import: '导入账号',
   pools: '分组池',
   specs: '规格',
   billing: '计费',
@@ -43,7 +43,7 @@ export const VIEW_TITLES: Record<ViewId, string> = {
   models: '模型',
   risk: '风险审计',
   system: 'system提示词',
-  keys: '密钥',
+  keys: '接入与密钥',
   api: 'API',
   anthropic: 'Anthropic',
   logs: '日志',
@@ -58,7 +58,7 @@ export const VIEW_TITLES: Record<ViewId, string> = {
 
 // 监控组四页的职责边界，避免同一块数据在多页重复出现。
 export const VIEW_DESCRIPTIONS: Partial<Record<ViewId, string>> = {
-  overview: '集群健康、账号可用性与近 1 小时服务质量',
+  overview: 'Codex 号池健康、账号可用性与近 1 小时服务质量',
   statistics: '今日与历史的请求、费用、Token 和缓存；租户可按每台可用 VM 查看',
   logs: '逐条请求记录，支持筛选、导出与查看详情',
   lifecycles: '每个账号从上号到下线的记录',

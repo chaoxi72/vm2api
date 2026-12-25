@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { Link } from '@tanstack/react-router'
+import { DEFAULT_SETTINGS_TAB } from './navigation'
 import AnthropicMark from '@lobehub/icons/es/Anthropic/components/Mono'
 import GoogleMark from '@lobehub/icons/es/Google/components/Mono'
 import OpenAIMark from '@lobehub/icons/es/OpenAI/components/Mono'
@@ -38,6 +39,12 @@ export function findSettingsPage(tab: string): {
     )
     if (page) return { scope, page }
   }
+  for (const scope of SCOPES) {
+    const page = scope.pages.find(
+      (item) => settingsTab(scope.id, item.id) === DEFAULT_SETTINGS_TAB
+    )
+    if (page) return { scope, page }
+  }
   return { scope: SCOPES[0], page: SCOPES[0].pages[0] }
 }
 
@@ -46,6 +53,8 @@ export function tabInScope(scope: SettingScope, pageId: string): string {
   const page = scope.pages.find((item) => item.id === pageId) ?? scope.pages[0]
   return settingsTab(scope.id, page.id)
 }
+
+const VISIBLE_VENDOR_SCOPES: readonly ScopeId[] = ['openai', 'system']
 
 export function VendorRow({
   current,
@@ -56,9 +65,12 @@ export function VendorRow({
   pageId: string
   unsaved: (scope: ScopeId) => boolean
 }) {
+  const visibleScopes = SCOPES.filter((scope) =>
+    VISIBLE_VENDOR_SCOPES.includes(scope.id)
+  )
   return (
-    <nav className='set-vendors' aria-label='厂牌'>
-      {SCOPES.map((scope) => (
+    <nav className='set-vendors' aria-label='设置分组'>
+      {visibleScopes.map((scope) => (
         <Link
           key={scope.id}
           to='/settings/$tab'
@@ -67,7 +79,7 @@ export function VendorRow({
           aria-current={scope.id === current ? 'true' : undefined}
         >
           <ScopeMark scope={scope.id} />
-          <span>{scope.label}</span>
+          <span>{scope.id === 'openai' ? 'Codex / OpenAI' : scope.label}</span>
           {unsaved(scope.id) ? (
             <span className='set-dot'>
               <span className='sr-only'>有未保存的改动</span>
@@ -79,6 +91,11 @@ export function VendorRow({
   )
 }
 
+const VISIBLE_PAGES_BY_SCOPE: Partial<Record<ScopeId, readonly string[]>> = {
+  openai: ['scheduler', 'access'],
+  system: ['logs', 'notify', 'backup', 'about'],
+}
+
 export function PageNav({
   scope,
   pageId,
@@ -87,6 +104,10 @@ export function PageNav({
   pageId: string
 }) {
   const nav = useRef<HTMLElement>(null)
+  const allow = VISIBLE_PAGES_BY_SCOPE[scope.id]
+  const visiblePages = allow
+    ? scope.pages.filter((page) => allow.includes(page.id))
+    : scope.pages
   // 手机上是横向滚动的一条，让当前页露出来。
   useEffect(() => {
     const list = nav.current
@@ -95,7 +116,7 @@ export function PageNav({
   }, [scope.id, pageId])
   return (
     <nav ref={nav} className='set-side' aria-label={`${scope.label} 设置`}>
-      {scope.pages.map((page) => (
+      {visiblePages.map((page) => (
         <Link
           key={page.id}
           to='/settings/$tab'

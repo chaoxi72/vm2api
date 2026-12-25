@@ -334,6 +334,15 @@ pub(super) async fn record_usage_and_billing_standalone(
     jev_state: Option<&str>,
     meta: UnifiedUsageLogMeta,
 ) {
+    let actual_tpm_tokens = usage
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(usage.output_tokens.unwrap_or(0))
+        .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0));
+    auth_store
+        .reconcile_tpm_reservation(ctx.request_id.as_str(), actual_tpm_tokens)
+        .await;
+
     record_usage_and_billing_impl(
         engine,
         auth_store,
@@ -1891,7 +1900,16 @@ impl FailoverRunner {
         inflight_token: Option<Arc<dyn std::any::Any + Send + Sync>>,
         meta: UnifiedUsageLogMeta,
     ) {
-        record_usage_and_billing_impl(
+        let actual_tpm_tokens = usage
+        .input_tokens
+        .unwrap_or(0)
+        .saturating_add(usage.output_tokens.unwrap_or(0))
+        .saturating_add(usage.cache_creation_input_tokens.unwrap_or(0));
+    auth_store
+        .reconcile_tpm_reservation(ctx.request_id.as_str(), actual_tpm_tokens)
+        .await;
+
+    record_usage_and_billing_impl(
             Some(self.engine().as_ref()),
             auth_store,
             self.log_sink(),

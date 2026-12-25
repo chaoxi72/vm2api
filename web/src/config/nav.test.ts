@@ -66,7 +66,7 @@ const ROLE_VIEWS: Record<'admin' | 'super' | 'user', ViewId[]> = {
     'specs',
     'crag-subscription',
   ],
-  user: ['vm', 'billing', 'logs', 'statistics', 'crag-subscription'],
+  user: ['keys', 'statistics', 'logs'],
 }
 
 const concrete = (path: string) =>
@@ -173,14 +173,10 @@ describe('pages each role can open', () => {
     expect(openPages(ROLE_VIEWS.user)).toEqual([
       '/',
       '/account',
-      '/billing',
-      '/crag-subscription',
+      '/keys',
       '/logs',
       '/more',
       '/statistics',
-      '/todo',
-      '/vm',
-      '/vm/$id',
     ])
   })
 

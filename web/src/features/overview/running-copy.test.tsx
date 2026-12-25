@@ -23,10 +23,11 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
   }
 })
 
-describe('overview running wording', () => {
-  it('describes the status-derived running count', () => {
+describe('overview codex account wording', () => {
+  it('describes the imported Codex account count without legacy VM jargon', () => {
     const html = renderToStaticMarkup(<OverviewPage />)
-    expect(html).toContain('判定为运行的虚拟机')
+    expect(html).toContain('已导入 Codex 账号')
+    expect(html).not.toContain('判定为运行的虚拟机')
     expect(html).not.toContain('>在线<')
   })
 })

@@ -31,7 +31,7 @@ export function AppTitle() {
                 CLIProxyApi
               </span>
               <span className='truncate text-xs text-sidebar-foreground/60'>
-                管理台
+                Codex 账号池网关
               </span>
             </span>
           </a>

@@ -4741,6 +4741,21 @@ pub(super) fn codex_kernel_options_from_routing_maps_transport_ua_and_toggles() 
         "codex": { "upstream_transport": "prefer_websocket" }
     }));
     assert_eq!(ws_off_opts.upstream_transport.as_deref(), Some("http"));
+
+    let hot_version_opts = codex_kernel_options_from_routing(&json!({
+        "codex": {
+            "client_version": "0.188.0",
+            "websocket": { "beta": "responses_websockets=2026-04-01" }
+        }
+    }));
+    assert_eq!(
+        hot_version_opts.user_agent.as_deref(),
+        Some("codex-tui/0.188.0 (Debian 12.0.0; x86_64) xterm-256color (codex-tui; 0.188.0)")
+    );
+    assert_eq!(
+        hot_version_opts.websocket_beta.as_deref(),
+        Some("responses_websockets=2026-04-01")
+    );
 }
 
 pub(super) fn codex_model_mappings_rewrites_aliases_and_protects_catalog_models() {

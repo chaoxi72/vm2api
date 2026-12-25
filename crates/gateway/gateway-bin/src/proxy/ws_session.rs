@@ -34,6 +34,8 @@ use std::collections::VecDeque;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::warn;
 
+const MAX_WS_TPM_OUTPUT_RESERVATION: u64 = 8_192;
+
 fn estimate_ws_tpm_tokens(body: &[u8]) -> u64 {
     let input = (body.len() as u64).saturating_add(3) / 4;
     let output = serde_json::from_slice::<serde_json::Value>(body)
@@ -44,7 +46,8 @@ fn estimate_ws_tpm_tokens(body: &[u8]) -> u64 {
                 .or_else(|| value.get("max_tokens"))
                 .and_then(serde_json::Value::as_u64)
         })
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(MAX_WS_TPM_OUTPUT_RESERVATION);
     input.saturating_add(output).max(1)
 }
 
@@ -863,6 +866,7 @@ async fn run_responses_ws_session(
             }
         };
 
+        let req_id = CompactString::from(format!("ws_{}", uuid::Uuid::new_v4().simple()));
         if let Some(limit) = (live_key.effective_tpm() > 0).then(|| live_key.effective_tpm() as u64)
         {
             let estimate = estimate_ws_tpm_tokens(&normalized_bytes);
@@ -871,7 +875,14 @@ async fn run_responses_ws_session(
                 .check_and_incr_tpm(live_key.id.as_str(), limit, estimate, current_time_ms())
                 .await
             {
-                Ok(result) if result.allowed => {}
+                Ok(result) if result.allowed => {
+                    dp.auth_store.register_tpm_reservation(
+                        req_id.as_str(),
+                        live_key.id.as_str(),
+                        estimate,
+                        result.reset_at_ms,
+                    );
+                }
                 Ok(result) => {
                     drop(conc_permit);
                     let err_frame = ws_error_frame(
@@ -919,9 +930,8 @@ async fn run_responses_ws_session(
             }
         }
 
-        let req_id = CompactString::from(format!("ws_{}", uuid::Uuid::new_v4().simple()));
         let u_ctx = UnifiedRequestContext {
-            request_id: req_id,
+            request_id: req_id.clone(),
             endpoint_kind: InboundEndpointKind::OpenAiResponsesWs,
             method: "WS".to_owned(),
             path: path.clone(),
@@ -1132,6 +1142,9 @@ async fn run_responses_ws_session(
                 }
             }
             Err(GatewayError::Schedule(sched_err)) => {
+                dp.auth_store
+                    .reconcile_tpm_reservation(req_id.as_str(), 0)
+                    .await;
                 drop(conc_permit);
                 let is_model_unsupported = matches!(
                     &sched_err,
@@ -1190,6 +1203,9 @@ async fn run_responses_ws_session(
                 }
             }
             Err(GatewayError::Proto(proto_err)) => {
+                dp.auth_store
+                    .reconcile_tpm_reservation(req_id.as_str(), 0)
+                    .await;
                 drop(conc_permit);
                 let err_frame = ws_error_frame(
                     400,
@@ -1209,6 +1225,9 @@ async fn run_responses_ws_session(
                 }
             }
             Ok(UnifiedExecutionOutcome::FallbackToNode) | Err(_) => {
+                dp.auth_store
+                    .reconcile_tpm_reservation(req_id.as_str(), 0)
+                    .await;
                 drop(conc_permit);
                 let err_frame = ws_error_frame(
                     502,

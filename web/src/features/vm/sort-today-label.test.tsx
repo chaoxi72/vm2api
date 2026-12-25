@@ -488,7 +488,7 @@ describe('VM today sort wording and query convergence', () => {
         html,
         rows: [...html.matchAll(/data-vm-row="(vm-\d+)"/g)].map((m) => m[1]),
         search: detailHarness.inputs.find(
-          (input) => input.ariaLabel === '搜索槽位'
+          (input) => input.ariaLabel === '搜索账号'
         )?.value,
       }
     }
@@ -862,8 +862,8 @@ describe('VM today sort wording and query convergence', () => {
         <VmListPage />
       </QueryClientProvider>
     )
-    expect(noDataPage).toContain('暂无槽位，创建一个开始使用。')
-    expect(noDataPage).toContain('>创建<')
+    expect(noDataPage).toContain('暂无 Codex 账号，点击导入一个开始使用。')
+    expect(noDataPage).toContain('>导入账号<')
     expect(noDataPage).not.toContain('清除筛选')
 
     const filteredEmpty = renderToStaticMarkup(
@@ -874,9 +874,9 @@ describe('VM today sort wording and query convergence', () => {
         onCreate={() => {}}
       />
     )
-    expect(filteredEmpty).toContain('没有符合当前筛选的槽位。')
+    expect(filteredEmpty).toContain('没有符合当前筛选的账号。')
     expect(filteredEmpty).toContain('>清除筛选<')
-    expect(filteredEmpty).not.toContain('>创建<')
+    expect(filteredEmpty).not.toContain('>导入账号<')
   })
 
   it('only posts Gemini disable after confirming the VM menu action', () => {
@@ -2085,9 +2085,9 @@ describe('列表页的两种模式、平台和抽屉', () => {
       get,
       table,
       list,
-      search: () => get((p) => p['aria-label'] === '搜索槽位'),
+      search: () => get((p) => p['aria-label'] === '搜索账号'),
       mode: () => get((p) => 'data-vm-mode' in p)['data-vm-mode'],
-      tabs: () => get((p) => 'showGoogle' in p && 'onChange' in p),
+      tabs: () => find((p) => 'showGoogle' in p && 'onChange' in p),
       drawer: () => find((p) => 'order' in p && 'onClose' in p),
       ids: () =>
         table()
@@ -2207,38 +2207,21 @@ describe('列表页的两种模式、平台和抽屉', () => {
     }
   })
 
-  it('平台原地切换：点分段改网址，网址变了才换列表，并清空已选', async () => {
+  it('平台原地切换：网址变了才换列表，并保留搜索词', async () => {
     const page = await mountList({})
     try {
       expect(page.ids()).toHaveLength(4)
       page.act(() =>
         call(page.search().onChange, { target: { value: 'alpha' } })
       )
-      page.act(() =>
-        call(
-          page.get(
-            (p) => Array.isArray(p.children) && p.children.includes('批量操作')
-          ).onClick
-        )
-      )
-      page.act(() => (page.list().selection as Selection).onToggle('c-1'))
-
-      page.act(() => call(page.tabs().onChange, 'gpt'))
-      expect(page.onPlatformChange).toHaveBeenLastCalledWith('gpt')
-      expect(page.tabs().kind).toBe('all')
 
       page.open('gpt')
-      expect(page.tabs().kind).toBe('gpt')
       expect(page.ids().sort()).toEqual(['g-1', 'g-3'])
       expect(page.search().value).toBe('alpha')
-      expect((page.list().selection as Selection).selectedIds.size).toBe(0)
 
       // 浏览器后退：网址回到不带平台，列表跟着还原。
       page.open(undefined)
-      expect(page.tabs().kind).toBe('all')
       expect(page.ids().sort()).toEqual(['c-1', 'g-1', 'g-3'])
-      page.act(() => call(page.tabs().onChange, 'all'))
-      expect(page.onPlatformChange).toHaveBeenLastCalledWith(undefined)
     } finally {
       page.unmount()
     }
@@ -2247,7 +2230,7 @@ describe('列表页的两种模式、平台和抽屉', () => {
   it('普通账号打开 Google 的链接时看全部，并把网址改回来', async () => {
     const page = await mountList({ role: 'user', platform: 'gemini' })
     try {
-      expect(page.tabs()).toMatchObject({ kind: 'all', showGoogle: false })
+      expect(page.tabs()).toBeNull()
       expect(page.ids()).toHaveLength(4)
       expect(page.onPlatformChange).toHaveBeenCalledWith(undefined, {
         replace: true,
@@ -2410,7 +2393,7 @@ describe('列表页的两种模式、平台和抽屉', () => {
           expect(has((p) => 'forceShow' in p)).toBe(!readOnly)
           expect(has((p) => 'returnFocusRef' in p)).toBe(!readOnly)
           expect(String(page.search().placeholder)).toBe(
-            readOnly ? '搜索编号、邮箱、名称' : '搜索编号、邮箱、供应商、代理'
+            readOnly ? '搜索编号、邮箱、名称' : '搜索编号、邮箱、名称、代理'
           )
           if (role === 'auditor') {
             expect(slot()?.type).toBe(Summary)

@@ -872,9 +872,27 @@ impl SchedulerEngine {
                     }
                 }
 
-                if let Some(max_rpm) = cap.max_rpm {
+                if let Some(max_rpm) = cap.max_rpm.filter(|&r| r > 0) {
                     st.prune_rpm(now);
                     if (st.rpm_ring.len() as u32) >= max_rpm {
+                        let wake_at = st
+                            .rpm_ring
+                            .front()
+                            .map(|&oldest| oldest.saturating_add(60_000));
+                        drop(st);
+                        if !dry_run && let Some(ts) = wake_at {
+                            self.cooldown_wakeups.schedule(ts, node.node_key.clone());
+                        }
+                        return None;
+                    }
+                    let burst =
+                        crate::gcra::GcraPacer::default_burst(max_rpm, eff_max_concurrency);
+                    if let Some(allow_at) = st.rpm_gcra.next_allowed_at_ms(now, max_rpm, burst) {
+                        drop(st);
+                        if !dry_run {
+                            self.cooldown_wakeups
+                                .schedule(allow_at, node.node_key.clone());
+                        }
                         return None;
                     }
                 }
@@ -943,6 +961,9 @@ impl SchedulerEngine {
                     }
                     st.prune_rpm(now);
                     st.rpm_ring.push_back(now);
+                    if let Some(max_rpm) = cap.max_rpm.filter(|&r| r > 0) {
+                        st.rpm_gcra.record_admitted(now, max_rpm);
+                    }
                 }
                 st.sync_fast(&rt.fast);
                 id

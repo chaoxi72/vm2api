@@ -226,10 +226,7 @@ describe('P2-1 extensions cannot claim core roles or core views', () => {
       revealNode: true,
       canExport: true,
     })
-    expect(normalizeMeViews('user', ['vm'], [hijack])).toEqual([
-      'vm',
-      'lifecycles',
-    ])
+    expect(normalizeMeViews('user', ['vm'], [hijack])).toEqual(['vm'])
     // 大小写变体不是主干角色，也没被认领：fail closed。
     expect(capabilitiesFor(me('User'), [hijack])).toEqual(
       FAIL_CLOSED_CAPABILITIES

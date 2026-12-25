@@ -465,7 +465,7 @@ function FocusButton({
     return (
       <span className='ve-focus' data-calm=''>
         <Check aria-hidden />
-        没有需要处理的槽位
+        暂无异常账号
       </span>
     )
   }
@@ -531,7 +531,7 @@ export function VmPosture({
       <section aria-label='调度状态'>
         <p className='ve-say'>
           {kind === 'all' ? '' : `${PLATFORM_LABELS[kind]} `}
-          {total} 台槽位，
+          {total} 个账号，
           {STATES.map((state, i) => (
             <span key={state}>
               <button
@@ -540,7 +540,7 @@ export function VmPosture({
                 aria-pressed={filter === state}
                 onClick={() => onFilter(filter === state ? 'all' : state)}
               >
-                <b>{counts[state]}</b> 台{VM_STATES[state].label}
+                <b>{counts[state]}</b> 个{VM_STATES[state].label}
               </button>
               {i === STATES.length - 1 ? '。' : '，'}
             </span>

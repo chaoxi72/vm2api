@@ -282,7 +282,7 @@ describe('顶部态势', () => {
       />
     )
     expect(textOf(posture).replace(/\s+/g, '')).toContain(
-      '3台槽位，1台正常，1台受限，1台不可用。'
+      '3个账号，1个正常，1个受限，1个不可用。'
     )
     expect(posture).toContain('1 台等待恢复')
     expect(posture).not.toContain('需人工处理')
@@ -297,7 +297,7 @@ describe('顶部态势', () => {
         onPlatform={noop}
       />
     )
-    expect(calm).toContain('没有需要处理的槽位')
+    expect(calm).toContain('暂无异常账号')
     expect(calm).toContain('Google')
   })
 

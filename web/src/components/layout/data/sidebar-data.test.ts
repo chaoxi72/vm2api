@@ -29,19 +29,21 @@ describe('sidebar permissions', () => {
       '/statistics',
       '/logs',
     ])
-    // 账号生命周期是独立视图：裸 `vm` 不再带出它，归一后的 `/me` 会补上。
+    // 精简侧栏按 Codex 资源分组，仅展示当前能力表内的页面。
+    expect(groups[1].title).toBe('Codex 资源')
     expect(groups[1].items.map((item) => item.url)).toEqual(['/vm'])
     expect(
-      navGroupsFor(['vm', 'lifecycles'])[0].items.map((item) => item.url)
-    ).toEqual(['/vm', '/lifecycles'])
+      navGroupsFor(['vm', 'pools'])[0].items.map((item) => item.url)
+    ).toEqual(['/vm', '/pools'])
   })
 
-  it('lands each role on 总览, else 虚拟机, else its first page', () => {
+  it('lands each role on 总览, else 接入与密钥, else Codex 账号, else its first page', () => {
     expect(homePathFor(null)).toBe('/overview')
-    expect(homePathFor(['overview', 'cluster', 'logs', 'vm'])).toBe('/overview')
-    expect(homePathFor(['vm', 'proxies', 'keys', 'logs'])).toBe('/vm')
-    expect(homePathFor(['keys', 'logs'])).toBe('/logs')
-    expect(homePathFor(['billing'])).toBe('/billing')
+    expect(homePathFor(['overview', 'logs', 'vm'])).toBe('/overview')
+    expect(homePathFor(['keys', 'logs', 'statistics'])).toBe('/keys')
+    expect(homePathFor(['vm', 'proxies', 'logs'])).toBe('/vm')
+    expect(homePathFor(['logs'])).toBe('/logs')
+    expect(homePathFor(['billing'])).toBe('/login')
     expect(homePathFor([])).toBe('/login')
   })
 
@@ -49,7 +51,7 @@ describe('sidebar permissions', () => {
     expect(homePathFor(['overview', 'vm'], true)).toBe('/todo')
     expect(homePathFor(['vm', 'keys'], true)).toBe('/todo')
     expect(homePathFor(['overview', 'logs'], true)).toBe('/overview')
-    expect(homePathFor(['keys', 'logs'], true)).toBe('/logs')
+    expect(homePathFor(['keys', 'logs'], true)).toBe('/keys')
     expect(homePathFor([], true)).toBe('/login')
   })
 

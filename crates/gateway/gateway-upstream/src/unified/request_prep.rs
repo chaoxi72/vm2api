@@ -1318,13 +1318,40 @@ pub(crate) fn codex_kernel_options_from_routing(routing_raw: &Value) -> CodexKer
     let codex = root.get("codex");
     let upstream_transport =
         gateway_proto::resolve_codex_upstream_transport(routing_raw).to_owned();
-    let user_agent = codex
+    let raw_user_agent = codex
         .and_then(|c| c.get("user_agent"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("auto")
-        .to_owned();
+        .unwrap_or("auto");
+    let configured_version = codex
+        .and_then(|c| {
+            c.get("client_version")
+                .or_else(|| c.get("catalog_client_version"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"));
+    let user_agent = if raw_user_agent.eq_ignore_ascii_case("auto") {
+        match configured_version {
+            Some(ver) => format!(
+                "codex-tui/{ver} (Debian 12.0.0; x86_64) xterm-256color (codex-tui; {ver})"
+            ),
+            None => "auto".to_owned(),
+        }
+    } else {
+        raw_user_agent.to_owned()
+    };
+    let websocket_beta = codex
+        .and_then(|c| {
+            c.get("websocket")
+                .and_then(|w| w.get("beta"))
+                .or_else(|| c.get("websocket_beta"))
+        })
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+        .map(str::to_owned);
     let client_features = codex
         .and_then(|c| c.get("client_features"))
         .and_then(|f| f.get("enabled"))
@@ -1341,6 +1368,7 @@ pub(crate) fn codex_kernel_options_from_routing(routing_raw: &Value) -> CodexKer
         user_agent: Some(user_agent),
         client_features: Some(client_features),
         analytics: Some(analytics),
+        websocket_beta,
         ..Default::default()
     }
 }

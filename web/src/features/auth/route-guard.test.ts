@@ -81,7 +81,7 @@ describe('panel route guard', () => {
 
   it('sends a blocked page to the role home with one warning', async () => {
     const options = await redirectOf(guard(client(TENANT), '/users'))
-    expect(options).toMatchObject({ to: '/vm', replace: true })
+    expect(options).toMatchObject({ to: '/keys', replace: true })
     expect(toastError).toHaveBeenCalledTimes(1)
     expect(toastError).toHaveBeenCalledWith('无权访问该页面', {
       id: 'panel-route-forbidden',
@@ -95,13 +95,13 @@ describe('panel route guard', () => {
 
   it('stays quiet while preloading a link', async () => {
     const options = await redirectOf(guard(client(TENANT), '/wrap', true))
-    expect(options).toMatchObject({ to: '/vm' })
+    expect(options).toMatchObject({ to: '/keys' })
     expect(toastError).not.toHaveBeenCalled()
   })
 
   it('moves roles without 总览 from the console entry without a warning', async () => {
     const options = await redirectOf(guard(client(TENANT), '/overview'))
-    expect(options).toMatchObject({ to: '/vm' })
+    expect(options).toMatchObject({ to: '/keys' })
     expect(toastError).not.toHaveBeenCalled()
     await expect(guard(client(SUPER), '/overview')).resolves.toEqual(SUPER)
   })
@@ -358,8 +358,8 @@ describe('panel route guard', () => {
 })
 
 describe('panel route guard fails closed', () => {
-  it('adds lifecycles for roles with vm when /me is fetched', () => {
-    expect(FETCHED_TENANT.views).toContain('lifecycles')
+  it('preserves explicit server views without auto-injecting lifecycles', () => {
+    expect(FETCHED_TENANT.views).toEqual(TENANT.views)
     expect(normalizeMe({ user: 'a', role: 'admin' })).toEqual({
       user: 'a',
       role: 'admin',
@@ -367,7 +367,7 @@ describe('panel route guard fails closed', () => {
   })
 
   it.each([undefined, '', 'guest'])(
-    'sends role %j to the welcome page with an empty view list',
+    'sends role %j to the login page with an empty view list',
     async (role) => {
       const me = {
         user: 'x',
@@ -375,7 +375,7 @@ describe('panel route guard fails closed', () => {
         views: ['overview', 'users', 'settings'],
       } as unknown as MeResponse
       const options = await redirectOf(guard(client(me), '/users'))
-      expect(options).toMatchObject({ to: '/welcome', replace: true })
+      expect(options).toMatchObject({ to: '/login', replace: true })
       expect(toastError).toHaveBeenCalledTimes(1)
     }
   )
@@ -387,7 +387,7 @@ describe('panel route guard fails closed', () => {
 
   it('compares case-folded paths so /USERS cannot bypass the table', async () => {
     const options = await redirectOf(guard(client(TENANT), '/USERS'))
-    expect(options).toMatchObject({ to: '/vm', replace: true })
+    expect(options).toMatchObject({ to: '/keys', replace: true })
   })
 
   it('does not warn on a case-variant console entry', async () => {

@@ -264,6 +264,8 @@ pub struct GatewayAuthStore {
     local_slots: Arc<DashMap<String, HashMap<String, Instant>>>,
     /// In-process fallback RPM buckets (`key:{id}:{bucket}` -> `(count, expires_at_ms)`).
     local_rpm: Arc<DashMap<String, (u32, u64)>>,
+    /// In-flight ingress TPM reservations (`request_id -> (key_id, reserved_tokens, reset_at_ms)`).
+    tpm_reservations: Arc<DashMap<String, (String, u64, u64)>>,
     /// Pending in-flight Redis dirty enqueue or DB billing flush operations so shutdown drain waits
     /// until ownership transfers or DB persistence completes.
     in_flight_flushes: Arc<AtomicUsize>,
@@ -316,6 +318,7 @@ impl GatewayAuthStore {
             pending_recover_keys: Arc::new(Mutex::new(HashMap::new())),
             local_slots: Arc::new(DashMap::new()),
             local_rpm: Arc::new(DashMap::new()),
+            tpm_reservations: Arc::new(DashMap::new()),
             in_flight_flushes: Arc::new(AtomicUsize::new(0)),
             flush_notify: Arc::new(tokio::sync::Notify::new()),
             dirty_seq: Arc::new(AtomicU64::new(0)),
@@ -421,6 +424,7 @@ impl GatewayAuthStore {
             pending_recover_keys: Arc::clone(&self.pending_recover_keys),
             local_slots: Arc::clone(&self.local_slots),
             local_rpm: Arc::clone(&self.local_rpm),
+            tpm_reservations: Arc::clone(&self.tpm_reservations),
             in_flight_flushes: Arc::clone(&self.in_flight_flushes),
             flush_notify: Arc::clone(&self.flush_notify),
             dirty_seq: Arc::clone(&self.dirty_seq),
@@ -1118,6 +1122,25 @@ impl AuthStore for GatewayAuthStore {
     ) -> Result<TpmCheckResult, StoreError> {
         self.check_and_incr_tpm_impl(key_id, limit, tokens, now_ms)
             .await
+    }
+
+    async fn adjust_tpm(&self, key_id: &str, reset_at_ms: u64, delta: i64) {
+        self.adjust_tpm_impl(key_id, reset_at_ms, delta).await;
+    }
+
+    fn register_tpm_reservation(
+        &self,
+        request_id: &str,
+        key_id: &str,
+        reserved_tokens: u64,
+        reset_at_ms: u64,
+    ) {
+        self.register_tpm_reservation_impl(request_id, key_id, reserved_tokens, reset_at_ms);
+    }
+
+    async fn reconcile_tpm_reservation(&self, request_id: &str, actual_tokens: u64) {
+        self.reconcile_tpm_reservation_impl(request_id, actual_tokens)
+            .await;
     }
 
     async fn rollback_rpm(&self, key_id: &str, reset_at_ms: u64) {

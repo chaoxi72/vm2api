@@ -2132,12 +2132,12 @@ test('ImportPage on /import?tab=gemini does not fetch /api/panel/dashboard or mo
         <ImportPage />
       </QueryClientProvider>
     )
-    expect(geminiHtml).toContain('Gemini 宿主环境')
-    expect(geminiHtml).not.toContain('将要创建')
-    expect(dashboardQueries()).toHaveLength(1)
-    expect(dashboardQueries()[0]?.enabled).toBe(false)
+    // Gemini tab is retired in CLIProxyApi; /import always renders CodexQuickImport directly.
+    expect(geminiHtml).toContain('存入 Codex OAuth 账号')
+    expect(geminiHtml).not.toContain('Gemini 宿主环境')
+    expect(geminiHtml).not.toContain('导入备份包')
 
-    // 2) Cold entry to /import?tab=gemini before me resolves also keeps dashboard disabled
+    // 2) Cold entry to /import?tab=gemini before me resolves also renders cleanly without crashing
     geminiHarness.queries = []
     const coldClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -2148,9 +2148,9 @@ test('ImportPage on /import?tab=gemini does not fetch /api/panel/dashboard or mo
       </QueryClientProvider>
     )
     expect(dashboardQueries()).toHaveLength(1)
-    expect(dashboardQueries()[0]?.enabled).toBe(false)
+    expect(dashboardQueries()[0]?.enabled).toBe(true)
 
-    // 3) Default onboard tab enables dashboard query and latches sticky forceMount
+    // 3) Default /import renders CodexQuickImport without legacy VM package tab
     geminiHarness.queries = []
     routerSearch.tab = undefined
     const onboardHtml = renderToStaticMarkup(
@@ -2160,32 +2160,9 @@ test('ImportPage on /import?tab=gemini does not fetch /api/panel/dashboard or mo
     )
     expect(dashboardQueries().length).toBeGreaterThanOrEqual(1)
     expect(dashboardQueries()[0]?.enabled).toBe(true)
-    expect(onboardHtml).toContain('上线一台')
-
-    // 4) Switching away from onboard -> gemini preserves mounted OnboardFlow (PR #3416)
-    geminiHarness.hooks = { values: [], cursor: 0 }
-    geminiHarness.queries = []
-    routerSearch.tab = undefined
-    client.setQueryData(['panel', 'dashboard'], { vms: [] })
-    const renderSticky = () => {
-      geminiHarness.hooks!.cursor = 0
-      return renderToStaticMarkup(
-        <QueryClientProvider client={client}>
-          <ImportPage />
-        </QueryClientProvider>
-      )
-    }
-    const firstOnboardHtml = renderSticky()
-    expect(firstOnboardHtml).toContain('将要创建')
-    // Simulate user switching tab from onboard -> gemini (selected state is hook slot 0, onboardVisited is hook slot 1)
-    geminiHarness.hooks.values[0] = { requested: undefined, tab: 'gemini' }
-    geminiHarness.queries = []
-    const switchedToGeminiHtml = renderSticky()
-    // OnboardFlow remains forceMounted inside the hidden inactive tab panel while Gemini tab renders
-    expect(switchedToGeminiHtml).toContain('Gemini 宿主环境')
-    expect(switchedToGeminiHtml).toContain('将要创建')
-    expect(switchedToGeminiHtml).toContain('data-[state=inactive]:hidden')
-    expect(dashboardQueries()[0]?.enabled).toBe(true)
+    expect(onboardHtml).toContain('存入 Codex OAuth 账号')
+    expect(onboardHtml).not.toContain('导入备份包')
+    expect(onboardHtml).not.toContain('虚拟机包 JSON')
   } finally {
     geminiHarness.hooks = null
     routerSearch.tab = undefined

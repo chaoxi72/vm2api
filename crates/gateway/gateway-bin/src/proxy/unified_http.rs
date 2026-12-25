@@ -55,10 +55,16 @@ pub(crate) fn localized_error_response(
     rendered_to_axum_response(write_error_as(proto, &canonical))
 }
 
+/// Upper bound on the output-token portion of the ingress TPM reservation.
+/// Prevents a caller passing e.g. `max_output_tokens = 64000` from locking out
+/// their minute budget before the upstream finishes; exact usage is reconciled
+/// after completion via `AuthStore::reconcile_tpm_reservation`.
+const MAX_INGRESS_TPM_OUTPUT_RESERVATION: u64 = 8_192;
+
 /// Conservative ingress estimate used for the product TPM gate. The exact
-/// provider usage is recorded after completion, while this estimate prevents a
+/// provider usage is reconciled after completion, while this estimate prevents a
 /// burst of large requests from bypassing the local cap before that accounting
-/// arrives. A caller-provided output cap is included when present.
+/// arrives. A caller-provided output cap is included (bounded) when present.
 fn estimate_request_tokens(body: &Bytes) -> u64 {
     let input = (body.len() as u64).saturating_add(3) / 4;
     let output = serde_json::from_slice::<serde_json::Value>(body)
@@ -68,7 +74,8 @@ fn estimate_request_tokens(body: &Bytes) -> u64 {
                 .or_else(|| v.get("max_tokens"))
                 .and_then(serde_json::Value::as_u64)
         })
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .min(MAX_INGRESS_TPM_OUTPUT_RESERVATION);
     input.saturating_add(output).max(1)
 }
 
@@ -665,7 +672,14 @@ async fn handle_unified_http_inner(
             .check_and_incr_tpm(api_key.id.as_str(), limit, estimate, current_time_ms())
             .await
         {
-            Ok(result) if result.allowed => {}
+            Ok(result) if result.allowed => {
+                dp.auth_store.register_tpm_reservation(
+                    req_id.as_str(),
+                    api_key.id.as_str(),
+                    estimate,
+                    result.reset_at_ms,
+                );
+            }
             Ok(result) => {
                 drop(conc_permit);
                 if let Some(reservation) = rpm_reservation {
@@ -822,6 +836,9 @@ async fn handle_unified_http_inner(
     };
     match result {
         Ok(UnifiedExecutionOutcome::FallbackToNode) => {
+            dp.auth_store
+                .reconcile_tpm_reservation(req_id.as_str(), 0)
+                .await;
             drop(conc_permit);
             if let Some(reservation) = rpm_reservation {
                 rollback_rpm_bounded(
@@ -857,6 +874,9 @@ async fn handle_unified_http_inner(
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         Err(e) => {
+            dp.auth_store
+                .reconcile_tpm_reservation(req_id.as_str(), 0)
+                .await;
             let (canonical, retry_after) = unified_error_canonical(
                 dp,
                 pool_binding_mode,

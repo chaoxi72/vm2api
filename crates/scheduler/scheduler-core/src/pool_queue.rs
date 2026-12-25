@@ -16,7 +16,7 @@ use scheduler_proto::{
     PoolMemberConfig, Provider, ScopedSessionKey,
 };
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashMap, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use tokio::sync::{Notify, oneshot};
@@ -111,10 +111,32 @@ impl AdmissionTicket {
     }
 }
 
+/// Stable user-level fairness identity for Start-Time Fair Queuing (SFQ).
+/// Falls back to `api_key_id` when `owner_id` is absent, and returns `None` for anonymous
+/// internal/test tickets (which preserve strict FIFO ordering).
+#[inline]
+fn fair_user_key(ticket: &AdmissionTicket) -> Option<&str> {
+    let scope = &ticket.req.api_key_scope;
+    scope
+        .owner_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let key = scope.api_key_id.as_str().trim();
+            (!key.is_empty()).then_some(key)
+        })
+}
+
 #[derive(Default)]
 pub struct QueueInner {
     pub continuing: VecDeque<AdmissionTicket>,
     pub normal: VecDeque<AdmissionTicket>,
+    /// Per-user SFQ dispatch round counter: prevents a high-concurrency user from starving
+    /// other queued users while staying 100% work-conserving when only one user is waiting.
+    user_rounds: HashMap<CompactString, u64>,
+    /// Virtual floor round for newly arriving or previously idle users.
+    current_round: u64,
 }
 
 impl QueueInner {
@@ -136,63 +158,126 @@ impl QueueInner {
         }
     }
 
+    /// Requeue a ticket that was popped for inspection but could not acquire a live node slot,
+    /// rolling back its fair-queue dispatch credit so the caller is not penalized.
+    pub fn requeue_skipped(&mut self, ticket: AdmissionTicket) {
+        if let Some(user) = fair_user_key(&ticket) {
+            if let Some(round) = self.user_rounds.get_mut(user) {
+                *round = round.saturating_sub(1);
+            }
+        }
+        self.push_front(ticket);
+    }
+
     pub fn remove_by_id(&mut self, ticket_id: u64) -> bool {
-        if let Some(pos) = self
+        let removed = if let Some(pos) = self
             .continuing
             .iter()
             .position(|t| t.ticket_id == ticket_id)
         {
             self.continuing.remove(pos);
-            return true;
-        }
-        if let Some(pos) = self.normal.iter().position(|t| t.ticket_id == ticket_id) {
+            true
+        } else if let Some(pos) = self.normal.iter().position(|t| t.ticket_id == ticket_id) {
             self.normal.remove(pos);
-            return true;
+            true
+        } else {
+            false
+        };
+        if self.total_len() == 0 {
+            self.user_rounds.clear();
+            self.current_round = 0;
         }
-        false
+        removed
     }
 
-    /// Pop the highest-priority oldest non-closed, unclaimed ticket matching `predicate`
-    /// (`Continuing` before `Normal`, except `Normal` tickets aged >= 5s beat newer `Continuing` tickets).
+    /// Pop the fairest highest-priority non-closed, unclaimed ticket matching `predicate`:
+    /// - Within each priority lane (`Continuing` and `Normal`), selects the compatible ticket
+    ///   belonging to the user with the lowest SFQ dispatch round (breaking ties by oldest FIFO).
+    /// - `Continuing` outranks `Normal`, except `Normal` tickets aged >= 5s beat newer `Continuing`.
+    /// - Anonymous tickets (no `owner_id` / `api_key_id`) fall back cleanly to strict FIFO.
     pub fn pop_next_matching<F>(&mut self, now_ms: u64, mut predicate: F) -> Option<AdmissionTicket>
     where
         F: FnMut(&AdmissionTicket) -> bool,
     {
-        fn find_first<F: FnMut(&AdmissionTicket) -> bool>(
+        fn find_fairest<F: FnMut(&AdmissionTicket) -> bool>(
             deque: &mut VecDeque<AdmissionTicket>,
+            user_rounds: &HashMap<CompactString, u64>,
+            current_round: u64,
             pred: &mut F,
-        ) -> Option<usize> {
+        ) -> Option<(usize, u64)> {
             let mut idx = 0;
+            let mut best: Option<(usize, u64)> = None;
             while idx < deque.len() {
                 if deque[idx].tx.is_closed() || deque[idx].is_claimed() {
                     deque.remove(idx);
                     continue;
                 }
                 if pred(&deque[idx]) {
-                    return Some(idx);
+                    let round = fair_user_key(&deque[idx])
+                        .and_then(|u| user_rounds.get(u).copied())
+                        .map(|r| r.max(current_round))
+                        .unwrap_or(current_round);
+                    match best {
+                        None => best = Some((idx, round)),
+                        Some((_, best_round)) if round < best_round => best = Some((idx, round)),
+                        _ => {}
+                    }
+                    // Cannot beat `current_round`, so first FIFO ticket at floor wins immediately.
+                    if round == current_round {
+                        break;
+                    }
                 }
                 idx += 1;
             }
-            None
+            best
         }
 
-        let cont_idx = find_first(&mut self.continuing, &mut predicate);
-        let norm_idx = find_first(&mut self.normal, &mut predicate);
+        let cont = find_fairest(
+            &mut self.continuing,
+            &self.user_rounds,
+            self.current_round,
+            &mut predicate,
+        );
+        let norm = find_fairest(
+            &mut self.normal,
+            &self.user_rounds,
+            self.current_round,
+            &mut predicate,
+        );
 
-        match (cont_idx, norm_idx) {
-            (Some(ci), Some(ni)) => {
+        let chosen = match (cont, norm) {
+            (Some((ci, cr)), Some((ni, nr))) => {
                 let norm_enq = self.normal[ni].enqueued_at_ms;
                 let cont_enq = self.continuing[ci].enqueued_at_ms;
                 let norm_aged = now_ms.saturating_sub(norm_enq) >= NORMAL_TICKET_AGING_PROMOTION_MS;
                 if norm_aged && norm_enq < cont_enq {
-                    self.normal.remove(ni)
+                    self.normal.remove(ni).map(|t| (t, nr))
                 } else {
-                    self.continuing.remove(ci)
+                    self.continuing.remove(ci).map(|t| (t, cr))
                 }
             }
-            (Some(ci), None) => self.continuing.remove(ci),
-            (None, Some(ni)) => self.normal.remove(ni),
+            (Some((ci, cr)), None) => self.continuing.remove(ci).map(|t| (t, cr)),
+            (None, Some((ni, nr))) => self.normal.remove(ni).map(|t| (t, nr)),
             (None, None) => None,
+        };
+
+        if let Some((ticket, served_round)) = chosen {
+            if let Some(user) = fair_user_key(&ticket) {
+                self.current_round = self.current_round.max(served_round);
+                self.user_rounds
+                    .insert(CompactString::from(user), served_round.saturating_add(1));
+            }
+            if self.total_len() == 0 {
+                self.user_rounds.clear();
+                self.current_round = 0;
+            }
+            Some(ticket)
+        } else {
+            if self.total_len() == 0 {
+                self.user_rounds.clear();
+                self.current_round = 0;
+            }
+            None
         }
     }
 }
@@ -475,5 +560,129 @@ impl CooldownWakeupHeap {
             }
         }
         due
+    }
+}
+
+#[cfg(test)]
+mod fair_queue_tests {
+    use super::*;
+    use scheduler_proto::{ApiKeyScope, ModelFamily};
+
+    fn make_ticket(
+        ticket_id: u64,
+        owner: Option<&str>,
+        key_id: &str,
+        priority: TicketPriority,
+        enqueued_at_ms: u64,
+    ) -> (AdmissionTicket, oneshot::Receiver<ReservedSlot>) {
+        let (tx, rx) = oneshot::channel();
+        let req = AcquireRequest {
+            request_id: CompactString::from(format!("req-{ticket_id}")),
+            origin_pool_id: CompactString::const_new("pool-1"),
+            model: CompactString::const_new("gpt-6-codex"),
+            model_family: ModelFamily::Openai,
+            session_id: CompactString::from(format!("sess-{ticket_id}")),
+            api_key_scope: ApiKeyScope {
+                owner_id: owner.map(CompactString::from),
+                api_key_id: CompactString::from(key_id),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ticket = AdmissionTicket {
+            ticket_id,
+            priority,
+            enqueued_at_ms,
+            claimed: None,
+            req: Arc::new(req),
+            queued_root: None,
+            session_key: ScopedSessionKey::new("pool-1", ModelFamily::Openai, format!("sess-{ticket_id}")),
+            continuing_node: None,
+            own_continuing_node: None,
+            only_node: None,
+            machine_home_key: None,
+            preserve_machine_home: false,
+            tx,
+        };
+        (ticket, rx)
+    }
+
+    #[test]
+    fn heavy_user_cannot_starve_other_queued_users() {
+        let mut q = QueueInner::default();
+        let mut rxs = Vec::new();
+        // Heavy user A queues 4 requests before light users B and C arrive.
+        for id in 1..=4 {
+            let (t, rx) = make_ticket(id, Some("user-a"), "k-a", TicketPriority::Normal, 1_000 + id);
+            q.push_back(t);
+            rxs.push(rx);
+        }
+        let (tb, rxb) = make_ticket(5, Some("user-b"), "k-b", TicketPriority::Normal, 1_010);
+        q.push_back(tb);
+        rxs.push(rxb);
+        let (tc, rxc) = make_ticket(6, Some("user-c"), "k-c", TicketPriority::Normal, 1_020);
+        q.push_back(tc);
+        rxs.push(rxc);
+
+        let mut order = Vec::new();
+        while let Some(t) = q.pop_next_matching(2_000, |_| true) {
+            order.push(t.ticket_id);
+        }
+        // Round 0 serves A(1), B(5), C(6); only then does A get its remaining tickets 2, 3, 4.
+        assert_eq!(order, vec![1, 5, 6, 2, 3, 4]);
+    }
+
+    #[test]
+    fn lone_user_borrows_all_free_slots_and_new_user_joins_fairly() {
+        let mut q = QueueInner::default();
+        let mut rxs = Vec::new();
+        for id in 1..=4 {
+            let (t, rx) = make_ticket(id, Some("user-a"), "k-a", TicketPriority::Normal, 1_000 + id);
+            q.push_back(t);
+            rxs.push(rx);
+        }
+        // User A gets 2 slots while alone.
+        assert_eq!(q.pop_next_matching(1_100, |_| true).unwrap().ticket_id, 1);
+        assert_eq!(q.pop_next_matching(1_200, |_| true).unwrap().ticket_id, 2);
+
+        // Now user B arrives while A still has tickets 3 and 4 waiting.
+        let (tb, rxb) = make_ticket(5, Some("user-b"), "k-b", TicketPriority::Normal, 1_250);
+        q.push_back(tb);
+        rxs.push(rxb);
+
+        // User B immediately gets the next slot instead of waiting behind A's backlog.
+        assert_eq!(q.pop_next_matching(1_300, |_| true).unwrap().ticket_id, 5);
+        assert_eq!(q.pop_next_matching(1_400, |_| true).unwrap().ticket_id, 3);
+        assert_eq!(q.pop_next_matching(1_500, |_| true).unwrap().ticket_id, 4);
+    }
+
+    #[test]
+    fn requeue_skipped_does_not_penalize_user_round() {
+        let mut q = QueueInner::default();
+        let (ta, _rxa) = make_ticket(1, Some("user-a"), "k-a", TicketPriority::Normal, 1_000);
+        let (tb, _rxb) = make_ticket(2, Some("user-b"), "k-b", TicketPriority::Normal, 1_005);
+        q.push_back(ta);
+        q.push_back(tb);
+
+        let popped = q.pop_next_matching(1_100, |_| true).unwrap();
+        assert_eq!(popped.ticket_id, 1);
+        q.requeue_skipped(popped);
+
+        // After rollback, user-a is back at round 0 and still served first on retry.
+        assert_eq!(q.pop_next_matching(1_110, |_| true).unwrap().ticket_id, 1);
+        assert_eq!(q.pop_next_matching(1_120, |_| true).unwrap().ticket_id, 2);
+    }
+
+    #[test]
+    fn anonymous_tickets_keep_strict_fifo() {
+        let mut q = QueueInner::default();
+        let mut rxs = Vec::new();
+        for id in 1..=3 {
+            let (t, rx) = make_ticket(id, None, "", TicketPriority::Normal, 1_000 + id);
+            q.push_back(t);
+            rxs.push(rx);
+        }
+        let ids: Vec<u64> = std::iter::from_fn(|| q.pop_next_matching(2_000, |_| true).map(|t| t.ticket_id)).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
     }
 }

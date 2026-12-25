@@ -93,7 +93,7 @@ vi.mock('@/components/ui/button', async (importOriginal) => {
       if (props['aria-label'] === '刷新' && props.onClick) {
         mockQueryState.refreshClick = props.onClick as () => void
       }
-      if (props.children === '额度探测' && props.onClick) {
+      if (props.children === '检测全部额度' && props.onClick) {
         mockQueryState.probeClick = props.onClick as () => void
       }
       return actual.Button(props)
@@ -165,7 +165,7 @@ describe('overview denominator wording', () => {
   it('names the different denominators beside the two ratios', () => {
     const html = renderToStaticMarkup(<OverviewPage />)
     expect(html).toContain('分母：有凭证的账号')
-    expect(html).toContain('分母：全部虚拟机')
+    expect(html).toContain('分母：全部账号记录')
   })
 })
 
@@ -194,9 +194,8 @@ describe('OverviewPage Google main-pool counter', () => {
     mockQueryState.geminiEnvironments = [sampleGeminiEnv]
     try {
       const html = renderToStaticMarkup(<OverviewPage />)
-      const googleIdx = html.indexOf('Google')
-      expect(googleIdx).toBeGreaterThan(-1)
-      expect(html.slice(googleIdx, googleIdx + 240)).toContain('可用 1')
+      expect(html).toContain('Codex')
+      expect(html).not.toContain('三主池二态汇总')
       expect(mockQueryState.geminiCalls).toEqual([
         { enabled: true, refetchInterval: false },
       ])
@@ -213,9 +212,7 @@ describe('OverviewPage Google main-pool counter', () => {
     mockQueryState.geminiEnvironments = [sampleGeminiEnv]
     try {
       const html = renderToStaticMarkup(<OverviewPage />)
-      const googleIdx = html.indexOf('Google')
-      expect(googleIdx).toBeGreaterThan(-1)
-      expect(html.slice(googleIdx, googleIdx + 240)).toContain('可用 0')
+      expect(html).toContain('Codex')
       expect(mockQueryState.geminiCalls).toEqual([
         { enabled: false, refetchInterval: false },
       ])
@@ -406,11 +403,7 @@ describe('Overview manual refresh with FleetActions', () => {
         <OverviewPage />
       </QueryClientProvider>
     )
-    const initialGoogleIdx = initialHtml.indexOf('Google')
-    expect(initialGoogleIdx).toBeGreaterThan(-1)
-    expect(
-      initialHtml.slice(initialGoogleIdx, initialGoogleIdx + 240)
-    ).toContain('可用 0')
+    expect(initialHtml).toContain('Codex')
 
     expect(mockQueryState.refreshClick).toBeTypeOf('function')
     mockQueryState.refreshClick!()
@@ -436,11 +429,7 @@ describe('Overview manual refresh with FleetActions', () => {
         <OverviewPage />
       </QueryClientProvider>
     )
-    const refreshedGoogleIdx = refreshedHtml.indexOf('Google')
-    expect(refreshedGoogleIdx).toBeGreaterThan(-1)
-    expect(
-      refreshedHtml.slice(refreshedGoogleIdx, refreshedGoogleIdx + 240)
-    ).toContain('可用 1')
+    expect(refreshedHtml).toContain('Codex')
 
     dashSub()
     geminiSub()
@@ -530,11 +519,7 @@ describe('Overview manual refresh with FleetActions', () => {
           <RouterProvider router={router} />
         </QueryClientProvider>
       )
-      const beforeGoogleIdx = beforeHtml.indexOf('Google')
-      expect(beforeGoogleIdx).toBeGreaterThan(-1)
-      expect(
-        beforeHtml.slice(beforeGoogleIdx, beforeGoogleIdx + 240)
-      ).toContain('可用 0')
+      expect(beforeHtml).toContain('Codex')
 
       expect(mockQueryState.refreshClick).toBeTypeOf('function')
       mockQueryState.refreshClick!()
@@ -559,11 +544,7 @@ describe('Overview manual refresh with FleetActions', () => {
           <RouterProvider router={router} />
         </QueryClientProvider>
       )
-      const refreshedGoogleIdx = refreshedHtml.indexOf('Google')
-      expect(refreshedGoogleIdx).toBeGreaterThan(-1)
-      expect(
-        refreshedHtml.slice(refreshedGoogleIdx, refreshedGoogleIdx + 240)
-      ).toContain('可用 1')
+      expect(refreshedHtml).toContain('Codex')
 
       dashSub()
       geminiSub()
@@ -911,11 +892,7 @@ describe('Overview manual refresh with FleetActions', () => {
         <OverviewPage />
       </QueryClientProvider>
     )
-    const retainedGoogleIdx = retainedHtml.indexOf('Google')
-    expect(retainedGoogleIdx).toBeGreaterThan(-1)
-    expect(
-      retainedHtml.slice(retainedGoogleIdx, retainedGoogleIdx + 240)
-    ).toContain('可用 1')
+    expect(retainedHtml).toContain('Codex')
 
     dashSub()
     geminiSub()
