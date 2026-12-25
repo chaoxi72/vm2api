@@ -143,6 +143,7 @@ fn prepare_outbound_body(envelope: &CodexKernelEnvelope) -> Result<Vec<u8>, Kern
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn send_once(
     client: &reqwest::Client,
     url: &str,
@@ -150,6 +151,7 @@ async fn send_once(
     envelope: &CodexKernelEnvelope,
     access_token: &str,
     chatgpt_account_id: Option<&str>,
+    cookie_header: Option<&str>,
     cancel_rx: Option<&mut watch::Receiver<bool>>,
 ) -> Result<reqwest::Response, KernelError> {
     let headers = assemble_codex_outbound_headers(
@@ -164,6 +166,9 @@ async fn send_once(
         .body(body_bytes.to_vec());
     for (k, v) in headers {
         req = req.header(k, v);
+    }
+    if let Some(cookie) = cookie_header.filter(|c| !c.is_empty()) {
+        req = req.header(reqwest::header::COOKIE, cookie);
     }
     let send_fut = req.send();
     let resp = match cancel_rx {
@@ -243,7 +248,11 @@ pub async fn dispatch_codex_responses(
     let (mut access_token, mut chatgpt_account_id, has_refresh) =
         resolve_active_credential(registry, clients, &acct).await?;
 
-    let client = clients.client_for(&acct.env.proxy_url, acct.env.proxy_required)?;
+    let client = clients.client_for(
+        &acct.env.account_ref,
+        &acct.env.proxy_url,
+        acct.env.proxy_required,
+    )?;
     let body_bytes = prepare_outbound_body(&envelope)?;
     let url = format!("{}/responses", registry.codex_base_url.trim_end_matches('/'));
 
@@ -259,6 +268,7 @@ pub async fn dispatch_codex_responses(
         None => (None, None),
     };
 
+    let cookie_header = clients.cookie_header_for(&acct.env.account_ref);
     let mut resp = send_once(
         &client,
         &url,
@@ -266,9 +276,11 @@ pub async fn dispatch_codex_responses(
         &envelope,
         &access_token,
         chatgpt_account_id.as_deref(),
+        cookie_header.as_deref(),
         cancel_rx.as_mut(),
     )
     .await?;
+    clients.record_set_cookies(&acct.env.account_ref, resp.headers());
 
     // Automatic single-shot 401 refresh & retry when refresh_token is available.
     if resp.status() == StatusCode::UNAUTHORIZED && has_refresh {
@@ -281,6 +293,7 @@ pub async fn dispatch_codex_responses(
             if refreshed.chatgpt_account_id.is_some() {
                 chatgpt_account_id = refreshed.chatgpt_account_id;
             }
+            let retry_cookie = clients.cookie_header_for(&acct.env.account_ref);
             resp = send_once(
                 &client,
                 &url,
@@ -288,9 +301,11 @@ pub async fn dispatch_codex_responses(
                 &envelope,
                 &access_token,
                 chatgpt_account_id.as_deref(),
+                retry_cookie.as_deref(),
                 cancel_rx.as_mut(),
             )
             .await?;
+            clients.record_set_cookies(&acct.env.account_ref, resp.headers());
         }
     }
 

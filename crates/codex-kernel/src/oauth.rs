@@ -6,17 +6,31 @@ use crate::registry::{
 };
 use dashmap::DashMap;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-/// Cached per-proxy `reqwest::Client` pool (empty key = direct egress `px-local`).
+/// Strictly per-account `reqwest::Client` + cookie jar pool.
+///
+/// Isolating both the HTTP/2 TLS connection pool and Cloudflare/OpenAI stickiness cookies
+/// (`__cf_bm`, `__oailb`, `__cflb`, `_cfuvid`) per `account_ref` guarantees that two accounts
+/// sharing a local proxy forwarder NEVER multiplex over the same TLS/HTTP2 socket or leak
+/// session cookies across accounts. Changing an account's `proxy_url` automatically drops its
+/// old connection pool and cookies.
 #[derive(Default)]
 pub struct ProxyClientPool {
-    clients: DashMap<String, reqwest::Client>,
+    clients: DashMap<String, (String, reqwest::Client)>,
+    cookies: DashMap<String, BTreeMap<String, String>>,
 }
 
 impl ProxyClientPool {
-    pub fn client_for(&self, proxy_url: &str, proxy_required: bool) -> Result<reqwest::Client, KernelError> {
+    pub fn client_for(
+        &self,
+        account_ref: &str,
+        proxy_url: &str,
+        proxy_required: bool,
+    ) -> Result<reqwest::Client, KernelError> {
+        let acct_key = account_ref.trim();
         let trimmed = proxy_url.trim();
         if proxy_required && trimmed.is_empty() {
             return Err(KernelError::new(
@@ -25,8 +39,13 @@ impl ProxyClientPool {
                 "account requires proxy_url but none is configured",
             ));
         }
-        if let Some(existing) = self.clients.get(trimmed) {
-            return Ok(existing.clone());
+        if let Some(existing) = self.clients.get(acct_key) {
+            if existing.0 == trimmed {
+                return Ok(existing.1.clone());
+            }
+            drop(existing);
+            // Proxy changed for this account: drop stale connection pool and old-IP cookies.
+            self.evict_account(acct_key);
         }
         let mut builder = reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(90))
@@ -50,8 +69,71 @@ impl ProxyClientPool {
                 format!("failed to initialize outbound HTTP client: {e}"),
             )
         })?;
-        self.clients.insert(trimmed.to_owned(), client.clone());
+        self.clients
+            .insert(acct_key.to_owned(), (trimmed.to_owned(), client.clone()));
         Ok(client)
+    }
+
+    pub fn cookie_header_for(&self, account_ref: &str) -> Option<String> {
+        let acct_key = account_ref.trim();
+        let jar = self.cookies.get(acct_key)?;
+        if jar.is_empty() {
+            return None;
+        }
+        let joined = jar
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        (!joined.is_empty()).then_some(joined)
+    }
+
+    pub fn record_set_cookies(&self, account_ref: &str, headers: &reqwest::header::HeaderMap) {
+        let acct_key = account_ref.trim();
+        if acct_key.is_empty() {
+            return;
+        }
+        let mut updates: Vec<(String, Option<String>)> = Vec::new();
+        for raw in headers.get_all(reqwest::header::SET_COOKIE) {
+            let Ok(s) = raw.to_str() else { continue };
+            let mut parts = s.split(';');
+            let Some(nv) = parts.next() else { continue };
+            let Some((name, val)) = nv.split_once('=') else { continue };
+            let name = name.trim();
+            let val = val.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let expired = parts.any(|attr| {
+                let a = attr.trim().to_ascii_lowercase();
+                a == "max-age=0" || a.starts_with("max-age=-")
+            });
+            if expired || val.is_empty() {
+                updates.push((name.to_owned(), None));
+            } else {
+                updates.push((name.to_owned(), Some(val.to_owned())));
+            }
+        }
+        if updates.is_empty() {
+            return;
+        }
+        let mut jar = self.cookies.entry(acct_key.to_owned()).or_default();
+        for (k, v) in updates {
+            match v {
+                Some(val) => {
+                    jar.insert(k, val);
+                }
+                None => {
+                    jar.remove(&k);
+                }
+            }
+        }
+    }
+
+    pub fn evict_account(&self, account_ref: &str) {
+        let acct_key = account_ref.trim();
+        self.clients.remove(acct_key);
+        self.cookies.remove(acct_key);
     }
 }
 
@@ -88,7 +170,11 @@ pub async fn refresh_account_tokens(
         .map(str::to_owned)
         .ok_or_else(|| KernelError::new(401, "reauth_required", "no refresh token"))?;
 
-    let client = clients.client_for(&acct.env.proxy_url, acct.env.proxy_required)?;
+    let client = clients.client_for(
+        &acct.env.account_ref,
+        &acct.env.proxy_url,
+        acct.env.proxy_required,
+    )?;
     let form = [
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token.as_str()),

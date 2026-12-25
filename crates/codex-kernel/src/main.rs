@@ -470,4 +470,32 @@ mod tests {
 
         let _ = fs::remove_dir_all(&tmp);
     }
+
+    #[test]
+    fn proxy_client_pool_isolates_cookies_and_evicts_on_proxy_change() {
+        let pool = ProxyClientPool::default();
+        let mut h1 = reqwest::header::HeaderMap::new();
+        h1.append(
+            reqwest::header::SET_COOKIE,
+            "__oailb=lb-vm1; Path=/; HttpOnly".parse().unwrap(),
+        );
+        h1.append(
+            reqwest::header::SET_COOKIE,
+            "__cf_bm=cf-vm1; Path=/".parse().unwrap(),
+        );
+        pool.client_for("vm-01", "", false).unwrap();
+        pool.client_for("vm-02", "", false).unwrap();
+        pool.record_set_cookies("vm-01", &h1);
+
+        assert_eq!(
+            pool.cookie_header_for("vm-01").as_deref(),
+            Some("__cf_bm=cf-vm1; __oailb=lb-vm1")
+        );
+        assert_eq!(pool.cookie_header_for("vm-02"), None);
+
+        // Changing proxy_url for vm-01 must evict old-IP cookies.
+        pool.client_for("vm-01", "socks5h://127.0.0.1:17890", true)
+            .unwrap();
+        assert_eq!(pool.cookie_header_for("vm-01"), None);
+    }
 }

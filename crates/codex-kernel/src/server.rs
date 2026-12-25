@@ -219,7 +219,10 @@ pub async fn handle_request(
                     Err(e) => return Ok(err_response(e)),
                 };
                 return Ok(match state.registry.delete_account(acct_ref, &val) {
-                    Ok(res) => json_response(200, &res, None),
+                    Ok(res) => {
+                        state.clients.evict_account(acct_ref);
+                        json_response(200, &res, None)
+                    }
                     Err(e) => err_response(e),
                 });
             }
