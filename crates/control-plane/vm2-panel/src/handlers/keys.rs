@@ -668,7 +668,10 @@ fn panel_owns_row(auth: &AuthContext, image_only: bool, owner: Option<&str>) -> 
     if image_only && !image::admin(auth) {
         return false;
     }
-    if is_delegated(auth) {
+    if is_delegated(auth)
+        || (matches!(auth.kind, crate::auth::AuthKind::Session)
+            && auth.identity().role.as_str() == "admin")
+    {
         return true;
     }
     let owner = owner.map(js_trim).filter(|s| !s.is_empty());
