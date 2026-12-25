@@ -123,6 +123,9 @@ pub struct NodeTelemetryUpdate {
     pub active_hours_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_util_5h_pct: Option<f32>,
+    /// The zero used for admission represents a retired window, not an observed 0%.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub codex_5h_absent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_util_7d_pct: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +207,8 @@ pub struct NodeTelemetryUpdate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daily_sessions_used: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_images_used: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_ready: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crag_license_ok: Option<bool>,
@@ -218,6 +223,8 @@ pub struct NodeTelemetryUpdate {
         with = "crate::serde_patch::double_option"
     )]
     pub runtime_max_concurrency: Option<Option<u32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_slots: Option<KernelSlots>,
     /// Kernel-wide busy or CLI recovery blocks dispatch including sticky turns.
     /// Pure process-slot exhaustion travels separately in `kernel_ready_slots`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,9 +312,20 @@ pub struct NodeTelemetryUpdate {
     pub codex_credits_balance: Option<Option<CompactString>>,
     /// Whether the `openai-degraded` plugin has placed this Codex slot into scheduling
     /// restriction (`RestrictReason::OpenaiDegraded`), blocking regular API key traffic while
-    /// exempting admin diagnostics/probes and dedicated image-gen API keys.
+    /// exempting admin diagnostics/probes and image requests regardless of key mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openai_degraded_restricted: Option<bool>,
+    /// Epoch ms of the slot's latest OAuth credential rotation. The control plane keeps it
+    /// current from `vm.claude.refreshed_at`; the data plane compares it with an attempt's
+    /// start time to tell a stale-token 401 from a genuinely rejected credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_rotated_at_ms: Option<u64>,
+    /// Epoch ms at which the upstream attempt behind this update began. The data plane stamps
+    /// it on an `auth_dead` observation: a 401 from an attempt that began before the slot's
+    /// latest rotation reports the access token that rotation replaced, not the credential
+    /// now in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_started_at_ms: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -539,6 +557,15 @@ pub struct AcquireRequest {
     /// enqueue buffer, and pool/recovery queue waits so scheduling never outlives the caller).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_wait_ms: Option<u64>,
+    /// Number of generated images requested by this call (`0` for non-image requests).
+    /// When `> 0`, Codex nodes with an active `daily_image_limit` check and reserve this count
+    /// atomically against their per-account daily image ledger without affecting text requests.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub requested_image_count: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl Default for AcquireRequest {
@@ -583,6 +610,7 @@ impl Default for AcquireRequest {
             model_group: None,
             bypass_model_group_quota: false,
             max_wait_ms: None,
+            requested_image_count: 0,
         }
     }
 }
@@ -1027,6 +1055,27 @@ pub struct LiveModelCooldownEntry {
     pub cooldown_left_ms: u64,
 }
 
+/// Requests a slot's kernel can run at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KernelSlots {
+    /// In the running kernel.
+    pub running: u32,
+    /// After its next reload, with the memory and pids the slot has.
+    pub planned: u32,
+}
+
+/// Why returning sessions get fewer extra requests than `sticky_overflow`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StickyOverflowLimit {
+    /// The slot's memory, pids or kernel type leave no room. A reload does not help.
+    KernelCapacity,
+    /// The running kernel still has its old limit.
+    KernelNotReloaded,
+    /// The kernel lowered its own limit for now (memory pressure).
+    KernelPressure,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LiveNodeSnapshot {
     pub node_key: NodeKey,
@@ -1041,6 +1090,13 @@ pub struct LiveNodeSnapshot {
     pub max_concurrency: u32,
     #[serde(default)]
     pub effective_max_concurrency: u32,
+    /// Extra requests of returning sessions: configured, usable now, and why fewer.
+    #[serde(default)]
+    pub sticky_overflow: u32,
+    #[serde(default)]
+    pub sticky_overflow_usable: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticky_overflow_limit: Option<StickyOverflowLimit>,
     #[serde(default)]
     pub kernel_busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1056,10 +1112,9 @@ pub struct LiveNodeSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_subagents_per_session: Option<u32>,
     pub sessions: Vec<LiveSessionEntry>,
-    /// Requests currently waiting on THIS node's sticky session gate (a session pinned to
-    /// this node is in-flight and later turns of the same session queue behind it).
-    /// This is the node's own queue, unlike the pool-level `queue_depth` which the panel
-    /// used to project onto every member.
+    /// Requests waiting for THIS node: later turns behind its sticky session gate, and
+    /// pool-queue requests no other node may take. A request another node may still take
+    /// counts only in the pool-level `queue_depth`.
     #[serde(default)]
     pub session_queue_depth: u32,
     #[serde(default)]

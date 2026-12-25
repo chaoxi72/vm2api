@@ -55,6 +55,13 @@ describe('Fable quota readings', () => {
       fable_max: 4,
     })
     expect(info).toMatchObject({ inf: 7, max: 12, title: '账号 7/12' })
+    expect(
+      concInfo({
+        inflight: 7,
+        max_concurrency: 12,
+        effective_max_concurrency: 10,
+      })
+    ).toMatchObject({ inf: 7, max: 10, title: '账号 7/10' })
   })
 
   it('shows 无额度 instead of 未探测 while upstream wants usage credits', () => {
@@ -75,13 +82,13 @@ describe('Fable quota readings', () => {
     })
   })
 
-  it('shows 仅 Max on a non-Max slot when Fable only goes to Max', () => {
+  it('shows both eligible plans when the Fable plan gate blocks a slot', () => {
     const subject = { account_tier: 'pro', fable_requires_max: true }
     expect(fableState(subject)).toMatchObject({
       usedPct: null,
-      tone: { text: '仅 Max' },
+      tone: { text: '仅 Max 或 Team Premium' },
     })
-    expect(fableCardInfo(subject).badgeText).toBe('仅 Max')
+    expect(fableCardInfo(subject).badgeText).toBe('仅 Max 或 Team Premium')
   })
 
   it('drops the usage-credits mark once it has expired', () => {

@@ -99,7 +99,7 @@ function MetricCard({
       >
         <Icon className={cn('h-4 w-4', iconClass)} aria-hidden='true' />
       </div>
-      <div className='min-w-0 flex-1 overflow-hidden'>
+      <div className='min-w-0 flex-1 overflow-hidden max-md:overflow-x-clip max-md:overflow-y-visible'>
         <div className='flex items-center gap-1'>
           <span className='truncate text-xs text-muted-foreground'>
             {label}
@@ -436,6 +436,13 @@ export function SummaryTab({
       !isRiskAuditDetailKey(key) &&
       !isCodexDegradedDetailKey(key) &&
       !(
+        key === 'gemini_lineage_telemetry' &&
+        success &&
+        !row.errorMessage &&
+        !row.errorCode &&
+        !row.upstreamType
+      ) &&
+      !(
         key === 'upstream_type' &&
         (row.upstreamType === row.errorDetails?.upstream_type ||
           row.errorCode === row.errorDetails?.upstream_type)
@@ -714,7 +721,7 @@ export function SummaryTab({
                 <Link
                   to='/logs'
                   search={{ sessionId: row.sessionId }}
-                  className='min-w-0 font-mono text-xs break-all underline-offset-2 hover:underline sm:truncate'
+                  className='min-w-0 font-mono text-xs break-all underline-offset-2 hover:underline md:truncate'
                 >
                   {row.sessionId}
                 </Link>
@@ -728,7 +735,7 @@ export function SummaryTab({
                 <Link
                   to='/logs'
                   search={{ sessionId: row.clientSessionId }}
-                  className='min-w-0 font-mono text-xs break-all text-muted-foreground underline-offset-2 hover:underline sm:truncate'
+                  className='min-w-0 font-mono text-xs break-all text-muted-foreground underline-offset-2 hover:underline md:truncate'
                 >
                   {row.clientSessionId}
                 </Link>
@@ -1081,7 +1088,7 @@ export function SummaryTab({
                 className='border-amber-500/40 bg-amber-500/15 text-[11px] text-amber-800 dark:text-amber-300'
                 title='degraded：这条请求命中上游降级指纹'
               >
-                降级
+                降级信号
               </Badge>
               {codexDeg.model ? (
                 <Badge variant='outline' className='font-mono text-[11px]'>

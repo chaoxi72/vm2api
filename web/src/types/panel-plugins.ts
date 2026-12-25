@@ -21,6 +21,18 @@ export type ProbeQuestion = {
   answer: string
 }
 
+export type ProbeAudioKind = 'minimal' | 'digits' | 'custom'
+
+/** The uploaded clip without its audio. */
+export type CustomProbeAudio = {
+  filename: string
+  bytes: number
+  duration_ms: number
+  answer: string
+  prompt: string
+  updated_at: string
+}
+
 export type OpenAiDegradedConfig = {
   interval_sec: number
   model: string
@@ -31,6 +43,8 @@ export type OpenAiDegradedConfig = {
   restrict_on_degraded: boolean
   test_question_on_normal?: boolean
   custom_question?: ProbeQuestion | null
+  /** Unset on rows saved before the choice existed, which means `digits`. */
+  probe_audio?: ProbeAudioKind
   timeout_ms: number
   concurrency: number
 }
@@ -94,6 +108,16 @@ export type ClaudeTranslationMode = 'zh-en' | 'en-zh' | 's2t' | 't2s'
 export type ClaudeTranslationStats = {
   /** Current turns rewritten. */
   translated: number
+  /** Reply blocks translated back (the bilingual transcript's response side). */
+  replies?: number
+  /** Reply blocks passed through untranslated (failure, timeout or budget exhausted). */
+  reply_fallbacks?: number
+  /** Requests whose history carried verifiable segments and was projected. */
+  projected?: number
+  /** Token/cost counters of the reply side. */
+  reply_input_tokens?: number
+  reply_output_tokens?: number
+  reply_cost?: number
   /** Translation failed and the original text was sent on. */
   degraded: number
   /** Translation failed and the request was rejected (`on_failure: 'reject'`). */
@@ -103,6 +127,8 @@ export type ClaudeTranslationStats = {
   tool_result: number
   english: number
   unchanged: number
+  /** Blocks of earlier requests sent again in their translation. */
+  recalled: number
   input_tokens: number
   output_tokens: number
   /** Estimate from `input_price` / `output_price`; `0` while they are unset. */
@@ -113,6 +139,11 @@ export type ClaudeTranslationStats = {
   p95_ms: number
 }
 
+export type ClaudeTranslationRules = Record<
+  string,
+  ClaudeTranslationMode | 'off'
+>
+
 export type ClaudeTranslationConfig = {
   enabled: boolean
   /** `zh-en` and `en-zh` call DeepSeek; `s2t` and `t2s` are converted locally. */
@@ -120,9 +151,25 @@ export type ClaudeTranslationConfig = {
   /** `forward`: send the original text when the translation fails; `reject`: fail the request. */
   on_failure: 'forward' | 'reject'
   model: string
+  /** Root of a custom translation endpoint (empty = the built-in DeepSeek one). */
+  api_base: string
+  /** Wire protocol of the endpoint: `openai` (`/chat/completions`) or `anthropic` (`/v1/messages`). */
+  protocol: 'openai' | 'anthropic'
+  /** What selects the direction: `mode` for everything, or one kind of rule. */
+  rule_scope: 'global' | 'api_key' | 'account'
+  /** Without a rule of its own a request takes `mode`, or is not translated. */
+  rule_fallback: 'global' | 'off'
+  /** By internal key ID, never by credential. */
+  api_key_rules: ClaudeTranslationRules
+  /** By slot ID: one slot holds one Claude account. */
+  account_rules: ClaudeTranslationRules
   timeout_ms: number
   adaptive_prompt: boolean
   split_prompt: boolean
+  /** Also translate Claude's replies back (the bilingual transcript's response side). */
+  translate_replies: boolean
+  /** With a script-only mode, first translate the English reply into Simplified Chinese. */
+  english_fallback: boolean
   prompt_window_ms: number
   reply_reserve_ms: number
   max_retries: number
@@ -219,6 +266,7 @@ export type PluginDetail<
   Config = OpenAiDegradedConfig,
   Stats = PluginStats,
 > = PluginSummary<Config, Stats> & {
+  custom_audio?: CustomProbeAudio | null
   slots: PluginSlotState[]
   runs: PluginRunRecord[]
 }

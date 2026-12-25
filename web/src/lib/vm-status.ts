@@ -43,6 +43,7 @@ export const RESTRICT_REASON_LABELS: Readonly<Record<string, string>> = {
   rate_limited_429: '429 限流',
   upstream_overloaded: '上游过载',
   quota_gate_reached: '额度触线',
+  quota_7d_exhausted: '7 天额度已用尽',
   new_sessions_blocked: '只接老会话，不开新会话',
   active_hours_rest: '休息时段',
   openai_degraded: '模型降级',
@@ -356,9 +357,8 @@ export function vmSessionOccupancy(vm: Vm): VmSessionOccupancy | null {
   }
   if (isCodexVm(vm)) {
     const used =
-      vm.online_sessions != null && vm.held_sessions != null
-        ? vm.online_sessions + vm.held_sessions
-        : Number(vm.sessions?.active ?? vm.session_active ?? 0) || 0
+      vm.online_sessions ??
+      (Number(vm.sessions?.active ?? vm.session_active ?? 0) || 0)
     const rawMax =
       Number(vm.sessions?.max ?? vm.session_max ?? vm.max_sessions ?? 0) || 0
     const max = rawMax > 0 ? rawMax : null
@@ -408,6 +408,27 @@ export function sessionBreakdown(vm: Vm): string {
   return `在线 ${vm.online_sessions} · 保留中 ${vm.held_sessions}`
 }
 
+type RequestLimit = Pick<Vm, 'max_concurrency' | 'effective_max_concurrency'>
+
+/** 调度器现在执行的同时请求数上限；0 表示不限或没有上报。 */
+export function requestLimit(vm: RequestLimit): number {
+  return Number(vm.effective_max_concurrency || vm.max_concurrency) || 0
+}
+
+/** 运行中的内核接不了设置的那么多请求时，说明差多少。 */
+export function requestLimitNote(vm: RequestLimit): string {
+  const now = requestLimit(vm)
+  return now < Number(vm.max_concurrency)
+    ? `设置为 ${vm.max_concurrency}，运行中的内核现在最多 ${now}`
+    : ''
+}
+
+/** `occupied` 的会话只有排队的请求，不占位。 */
+export function seatStateLabel(state: string): string {
+  if (state === 'active') return '在线'
+  return state === 'held' ? '保留中' : '排队中'
+}
+
 /** Claude / OpenAI / Gemini 会话占位悬浮说明。 */
 export function seatTitle(vm: Vm): string {
   if (vm.gemini)
@@ -418,10 +439,9 @@ export function seatTitle(vm: Vm): string {
     const used = occ.used ?? 0
     const capText = occ.max != null ? String(occ.max) : '不限'
     const inflight = Number(vm.inflight) || 0
-    const concCap = Number(vm.max_concurrency) || 0
     const parts = [
       `会话占用 ${used}/${capText}`,
-      `请求中 ${inflight}/${concCap > 0 ? concCap : '不限'}`,
+      `请求中 ${inflight}/${requestLimit(vm) || '不限'}`,
     ]
     if (occ.sessions.length) {
       const labels = occ.sessions
@@ -433,13 +453,9 @@ export function seatTitle(vm: Vm): string {
             id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id
           const reqCount = Number(seat.inflight) || 0
           const state =
-            seat.state === 'active' || reqCount > 0
-              ? reqCount > 1
-                ? `在线 ×${reqCount}`
-                : '在线'
-              : seat.state === 'held'
-                ? '保留中'
-                : '占用'
+            reqCount > 1
+              ? `在线 ×${reqCount}`
+              : seatStateLabel(reqCount > 0 ? 'active' : seat.state)
           return `#${Number(seat.index)} ${short || '—'} ${state}`
         })
       parts.push(labels.join(' · '))
@@ -457,12 +473,7 @@ export function seatTitle(vm: Vm): string {
       .map((seat) => {
         const id = String(seat.session_id || '')
         const short = id.length > 13 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id
-        const state =
-          seat.state === 'active'
-            ? '在线'
-            : seat.state === 'held'
-              ? '保留中'
-              : '占用'
+        const state = seatStateLabel(seat.state)
         const children =
           seat.subagents_max == null
             ? ''
@@ -506,7 +517,25 @@ export function vmCooldownTitle(vm: Vm): string {
 function enforcedVerdictView(vm: Vm | undefined): VerdictPrimaryView | null {
   if (vm?.gemini || vm?.health_mode !== 'enforce' || !vm.health_verdict)
     return null
-  return verdictPrimaryView(vm.health_verdict)
+  const view = verdictPrimaryView(vm.health_verdict)
+  // The credential verdict may be healthy while plan telemetry blocks every turn.
+  const weekly = codexWeeklyRestriction(vm)
+  if (view.availability === 'available' && weekly) {
+    return {
+      availability: 'available',
+      restricted: true,
+      tone: weekly,
+      badgeText: weekly.text,
+    }
+  }
+  return view
+}
+
+export function codexWeeklyRestriction(vm: Vm): StatusTone | null {
+  if (!isCodexVm(vm) || !vm.restrict_reasons?.includes('quota_7d_exhausted'))
+    return null
+  const label = restrictReasonLabel('quota_7d_exhausted')
+  return { key: 'quota_exhausted', text: label, label, cls: 'warn' }
 }
 
 function enforcedBlockedTone(vm: Vm, v: VerdictPrimaryView): StatusTone | null {
@@ -764,6 +793,8 @@ export function restrictionBadgeText(vm: Vm | undefined): string | null {
     if (v.badgeText) return v.badgeText
     return seatsFullTone(vm)?.text ?? null
   }
+  const weekly = codexWeeklyRestriction(vm)
+  if (weekly) return weekly.text
   if (vm.restriction_text?.trim()) return vm.restriction_text.trim()
   if (vm.gemini) {
     const g = geminiAccountStatus(vm.gemini, vm.unschedulable_text)
@@ -855,6 +886,8 @@ function restrictionLabel(vm: Vm, fallback: string): string {
 
 function restrictionTone(vm: Vm | undefined): StatusTone | null {
   if (!vm) return null
+  const weekly = codexWeeklyRestriction(vm)
+  if (weekly) return weekly
   if (rawRestrictedSchedule(vm)) {
     const reasons = vm.restrict_reasons || []
     const reason = String(
@@ -1139,8 +1172,9 @@ export function openaiPlanLabel(planType: unknown): string {
       return 'Pro 200'
     case 'promax':
       return 'Pro 500'
-    case 'team':
     case 'self_serve_business_prolite':
+      return 'Business Premium'
+    case 'team':
     case 'self_serve_business_usage_based':
       return 'Business'
     case 'business':

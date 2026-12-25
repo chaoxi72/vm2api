@@ -251,6 +251,7 @@ pub(super) struct UnifiedUsageLogMeta {
     pub(super) generation_ms: Option<i64>,
     pub(super) final_state: &'static str,
     pub(super) error_code: Option<String>,
+    pub(super) error_message: Option<String>,
     pub(super) upstream_service_tier: Option<String>,
     pub(super) log_cfg: ResolvedRequestLog,
     pub(super) outbound_capture: Option<DebugOutboundCapture>,
@@ -358,6 +359,55 @@ pub(super) async fn record_usage_and_billing_standalone(
         None,
     )
     .await;
+}
+
+fn is_notable_gemini_lineage_telemetry(tel: &Value) -> bool {
+    let Some(obj) = tel.as_object() else {
+        return false;
+    };
+    obj.get("retry_salt").is_some_and(|v| !v.is_null())
+        || obj
+            .get("trailing_tool_ids_isolated")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        || obj
+            .get("continuation_source")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s == "partial_mismatch")
+        || obj
+            .get("lineage_branched")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("fresh_branch_cold_seed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("slot_switched")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        || obj
+            .get("hop1_state_mismatch_error")
+            .is_some_and(|v| !v.is_null())
+}
+
+fn merge_notable_gemini_lineage_telemetry(
+    existing: Option<String>,
+    diagnostics: &AttemptDiagnostics,
+) -> Option<String> {
+    let Some(tel) = diagnostics.error_details.get("gemini_lineage_telemetry") else {
+        return existing;
+    };
+    if !is_notable_gemini_lineage_telemetry(tel) {
+        return existing;
+    }
+    let mut obj = existing
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    obj.insert("gemini_lineage_telemetry".to_owned(), tel.clone());
+    serde_json::to_string(&Value::Object(obj)).ok()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -589,10 +639,13 @@ pub(super) async fn record_usage_and_billing_impl(
                 upstream_type: None,
                 final_state: Some(final_state.to_owned()),
                 error_code: meta.error_code,
-                error_details: meta
-                    .codex_degradation
-                    .as_ref()
-                    .and_then(|obs| obs.merge_into_error_details_json(None)),
+                error_message: meta.error_message,
+                error_details: merge_notable_gemini_lineage_telemetry(
+                    meta.codex_degradation
+                        .as_ref()
+                        .and_then(|obs| obs.merge_into_error_details_json(None)),
+                    &meta.diagnostics,
+                ),
                 input_tokens: in_tok as i64,
                 output_tokens: out_tok as i64,
                 cache_read_tokens: cache_read as i64,
@@ -820,14 +873,47 @@ impl FailoverRunner {
             return None;
         }
         let raw_json = inbound.raw_json()?;
-        let decision = decide_health_probe_intercept(
-            &ctx.headers,
-            raw_json,
-            routing_raw,
-            hp_proto,
-            model_hint.as_deref(),
-            official_traffic,
-        )?;
+        let live = self.live_probe.get().and_then(|probe| {
+            let hp = &routing_raw["health_probe"];
+            if hp["intercept_unofficial"] == false
+                || !["anthropic", "openai", "google"]
+                    .iter()
+                    .any(|&p| hp[p]["enabled"] == true)
+            {
+                return None;
+            }
+            Some(probe(
+                &ctx.headers,
+                raw_json,
+                hp_proto,
+                official_traffic,
+                requested_or_hint,
+            ))
+        });
+        let decision = match live {
+            Some(Err(())) => {
+                let error = CanonicalStreamError {
+                    code: "no_schedulable_credential".into(),
+                    message: "No available account for this health probe".into(),
+                    status: 503,
+                    retryable: false,
+                    is_context_length_exceeded: false,
+                };
+                return Some(UnifiedExecutionOutcome::Immediate(write_error_as(
+                    ctx.endpoint_kind.wire_protocol(),
+                    &error,
+                )));
+            }
+            Some(Ok(Some(decision))) => decision,
+            _ => decide_health_probe_intercept(
+                &ctx.headers,
+                raw_json,
+                routing_raw,
+                hp_proto,
+                model_hint.as_deref(),
+                official_traffic,
+            )?,
+        };
         let rendered_http = if is_ws {
             None
         } else {
@@ -1667,6 +1753,13 @@ impl FailoverRunner {
                 "ban_session_id".to_owned(),
                 serde_json::json!(principal.session_id.as_deref()),
             );
+            if let Some(val) = log_ctx
+                .diagnostics
+                .error_details
+                .get("gemini_lineage_telemetry")
+            {
+                details_map.insert("gemini_lineage_telemetry".to_owned(), val.clone());
+            }
             insert_gemini_429_flavour_details(
                 &mut details_map,
                 http_status,

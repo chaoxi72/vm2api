@@ -315,7 +315,8 @@ impl SchedulerEngine {
         };
 
         // ~1ns fast exit when node has no free concurrency right now
-        if !rt.fast.has_free_concurrency_fast() {
+        let overflow = node.capacity.sticky_overflow;
+        if !rt.fast.has_room_fast(overflow) {
             return;
         }
         for pool_id in pool_ids {
@@ -335,7 +336,7 @@ impl SchedulerEngine {
                 continue;
             }
             let _ = self.handoff_node_to_pool_queue(&snap, pool, member, node, &rt, &queue);
-            if !rt.fast.has_free_concurrency_fast() {
+            if !rt.fast.has_room_fast(overflow) {
                 break;
             }
         }
@@ -374,7 +375,7 @@ impl SchedulerEngine {
             else {
                 continue;
             };
-            if !rt.fast.has_free_concurrency_fast() {
+            if !rt.fast.has_room_fast(node.capacity.sticky_overflow) {
                 continue;
             }
             let (cls, metrics) = admission::classify_node(
@@ -388,6 +389,7 @@ impl SchedulerEngine {
                 false,
                 false,
                 Some(&self.daily_ledger),
+                Some(&self.daily_image_ledger),
                 Some(&self.account_caps),
                 now,
             );
@@ -497,14 +499,15 @@ impl SchedulerEngine {
         let mut skipped: Vec<AdmissionTicket> = Vec::new();
         let mut handed_off = 0usize;
 
-        while rt.fast.has_free_concurrency_fast() {
+        let overflow = node.capacity.sticky_overflow;
+        while rt.fast.has_room_fast(overflow) {
+            // Above the limit, only sessions returning to this node may leave the queue.
+            let free = rt.fast.has_free_concurrency_fast();
             let ticket_opt = {
                 let mut inner = queue.inner.lock();
                 inner.pop_next_matching(now, |t| {
-                    t.only_node
-                        .as_ref()
-                        .is_none_or(|only| *only == node.node_key)
-                        && admission::request_matches_static_node(pool, member, node, &t.req)
+                    (free || t.own_continuing_node.as_ref() == Some(&node.node_key))
+                        && t.accepts(pool, member, node)
                 })
             };
 
@@ -546,7 +549,7 @@ impl SchedulerEngine {
 
             if let Some(slot) = self.try_reserve_slot(
                 snap,
-                pool,
+                snap.request_pool(pool, &ticket.req),
                 member,
                 node,
                 rt,
@@ -559,6 +562,7 @@ impl SchedulerEngine {
                 continuing_own_session,
                 false,
                 true,
+                &mut false,
                 false,
                 None,
                 now,
@@ -567,6 +571,9 @@ impl SchedulerEngine {
                     // Sibling pool in joint multi-pool wait already won this ticket!
                     if let Some(acc_key) = slot.daily_account_key.as_deref() {
                         self.daily_ledger.rollback(acc_key, &slot.lease_id);
+                    }
+                    if let Some(acc_key) = slot.daily_image_account_key.as_deref() {
+                        self.daily_image_ledger.rollback(acc_key, &slot.lease_id);
                     }
                     self.rollback_node_slot_raw(
                         rt,
@@ -591,6 +598,10 @@ impl SchedulerEngine {
                             self.daily_ledger
                                 .rollback(acc_key, &unclaimed_slot.lease_id);
                         }
+                        if let Some(acc_key) = unclaimed_slot.daily_image_account_key.as_deref() {
+                            self.daily_image_ledger
+                                .rollback(acc_key, &unclaimed_slot.lease_id);
+                        }
                         self.rollback_node_slot_raw(
                             rt,
                             &unclaimed_slot.lease_id,
@@ -607,7 +618,7 @@ impl SchedulerEngine {
                 // Reservation failed for this ticket (either live gate like `new_sessions_blocked`
                 // rejected this ticket, OR the node raced full). Preserve FIFO order!
                 skipped.push(ticket);
-                if !rt.fast.has_free_concurrency_fast() {
+                if !rt.fast.has_room_fast(overflow) {
                     break;
                 }
             }

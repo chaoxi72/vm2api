@@ -10,6 +10,8 @@ import {
 import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, api } from '@/lib/api'
+import { TodoPage } from '@/features/mobile/todo-page'
+import { MobileVmPage } from '@/features/mobile/vm-page'
 import { useCreateExit } from './create-exit-field'
 import { VmDetailBody, VmDetailPage } from './detail-page'
 import { VmListEmptyState, VmListPage } from './list-page'
@@ -355,6 +357,42 @@ describe('VM today sort wording and query convergence', () => {
     )
   })
 
+  it.each([
+    ['桌面列表', <VmListPage />],
+    ['手机列表', <MobileVmPage />],
+    ['手机待办', <TodoPage />],
+    ['详情', <VmDetailPage />],
+  ])('%s：后面一次读取失败时保留已有内容', (_, page) => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const vm = { id: 'vm-01', name: 'slot-01' }
+    client.setQueryData(['panel', 'me'], { role: 'admin' })
+    client.setQueryData(['panel', 'vms'], { items: [vm] })
+    client.setQueryData(['panel', 'vm', 'vm-01'], { vm })
+    const render = () =>
+      renderToStaticMarkup(
+        <QueryClientProvider client={client}>{page}</QueryClientProvider>
+      )
+    const loaded = render()
+    for (const queryKey of [
+      ['panel', 'vms'],
+      ['panel', 'vm', 'vm-01'],
+    ]) {
+      client
+        .getQueryCache()
+        .find({ queryKey })!
+        .setState({ status: 'error', error: new Error('upstream 502') })
+    }
+    const failed = render()
+    expect(failed).not.toContain('加载失败')
+    const notice = failed.match(
+      /<div data-slot="alert".*?<\/button><\/div><\/div>/
+    )
+    expect(notice?.[0]).toContain('数据可能已过期')
+    expect(failed.replace(notice![0], '')).toBe(loaded)
+  })
+
   it('names the Shanghai-calendar sort as Beijing time and does not poll /usage for admin', () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -582,7 +620,19 @@ describe('VM today sort wording and query convergence', () => {
         (q) => JSON.stringify(q.queryKey) === JSON.stringify(key)
       )
 
-    expect(findQuery(['panel', 'vm', 'vm-01'])?.refetchInterval).toBe(4_000)
+    // 推送也会改详情缓存，间隔从上次读取算起。
+    const detailPoll = findQuery(['panel', 'vm', 'vm-01'])?.refetchInterval as (
+      query: unknown
+    ) => number | false
+    expect(
+      detailPoll({
+        state: {
+          fetchStatus: 'idle',
+          dataUpdatedAt: Date.now() + 1000,
+          errorUpdatedAt: 0,
+        },
+      })
+    ).toBe(4_000)
     expect(
       findQuery(vmSeedQueryOptions('vm-01').queryKey)?.refetchInterval
     ).toBe(4_000)
@@ -2108,6 +2158,55 @@ describe('列表页的两种模式、平台和抽屉', () => {
     }
   })
 
+  it('按 T 换成方格树：筛选还在，拖出来的顺序、收起和主题当场就存', async () => {
+    const page = await mountList({ platform: 'gpt' })
+    const prefs = () => JSON.parse(page.browser.local.get('kin.vm.tree')!)
+    const tree = () => page.find((p) => 'tree' in p && 'onMove' in p)
+    const shown = () =>
+      (tree()!.tree as { groups: { vms: Slot[] }[] }[]).flatMap((branch) =>
+        branch.groups.flatMap((group) => group.vms.map((vm) => vm.id))
+      )
+    try {
+      page.act(() => expect(page.browser.press('t')).toBe(true))
+      expect(prefs().theme).toBe('tree')
+      expect(shown()).toEqual(['g-3', 'g-1', 'g-2'])
+      page.act(() =>
+        call(tree()!.onMove, {
+          kind: 'tile',
+          from: 'g-2',
+          to: 'g-1',
+          side: 'before',
+        })
+      )
+      expect(shown()).toEqual(['g-3', 'g-2', 'g-1'])
+      expect(prefs().manual).toBe(true)
+      // 没显示出来的 Claude 槽也在存下的顺序里。
+      expect(prefs().order).toContain('c-1')
+
+      page.act(() => call(tree()!.onCollapse, 'node:'))
+      expect(prefs().collapsed).toEqual(['node:'])
+      page.act(() => page.browser.press('t'))
+      expect(tree()).toBeNull()
+      expect(prefs().theme).toBe('list')
+    } finally {
+      page.unmount()
+    }
+  })
+
+  it('网址没写平台时回到上次选的；选回「全部」也记得住', async () => {
+    const page = await mountList({ platform: 'gpt' })
+    const { readListPlatform, rememberListPlatform } =
+      await import('./vm-platform')
+    try {
+      expect(readListPlatform()).toBe('gpt')
+      expect(page.onPlatformChange).not.toHaveBeenCalled()
+      rememberListPlatform(undefined)
+      expect(readListPlatform()).toBeUndefined()
+    } finally {
+      page.unmount()
+    }
+  })
+
   it('平台原地切换：点分段改网址，网址变了才换列表，并清空已选', async () => {
     const page = await mountList({})
     try {
@@ -2603,6 +2702,49 @@ describe('VM destructive action confirmations', () => {
       await new Promise((r) => setTimeout(r, 0))
       expect(h.apiMock).toHaveBeenCalledTimes(1)
       expect(JSON.parse(h.apiMock.mock.calls[0][1].body).supplier).toBeNull()
+    } finally {
+      h.unmount()
+    }
+  })
+
+  it('调度配置开着时别处改过的设置，保存时不会写回旧值', async () => {
+    const h = await setupStatefulQueryHarness()
+    const patchVm = vi.fn().mockResolvedValue({ ok: true })
+    vi.doMock('@/lib/api', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('@/lib/api')>()),
+      patchVm,
+    }))
+    const { VmSchedulingEditor } = await import('./vm-scheduling')
+    const editor = (max_concurrency: number) =>
+      h.render(VmSchedulingEditor, {
+        vm: { id: 'vm-01', concurrency_override: true, max_concurrency },
+      })
+    const pick = (tree: ReactNode, label: string, value: number) =>
+      (
+        findAll(
+          tree,
+          (el) => el.props.label === label && 'options' in el.props
+        )[0].props.onChange as (next: number) => void
+      )(value)
+    try {
+      const openButton = findAll(editor(2), (el) => 'onClick' in el.props)[0]
+      ;(openButton.props.onClick as () => void)()
+      pick(editor(2), '同优先级权重常用值', 50)
+
+      findByText(editor(5), '保存').props.onClick()
+      await vi.waitFor(() => expect(patchVm).toHaveBeenCalledTimes(1))
+      expect(patchVm).toHaveBeenLastCalledWith('vm-01', { weight: 50 })
+      await vi.waitFor(() => expect(h.client.isMutating()).toBe(0))
+
+      // 再打开时以当时的值为准。
+      ;(
+        findAll(editor(5), (el) => 'onClick' in el.props)[0].props
+          .onClick as () => void
+      )()
+      pick(editor(5), '同时请求数', 2)
+      findByText(editor(5), '保存').props.onClick()
+      await vi.waitFor(() => expect(patchVm).toHaveBeenCalledTimes(2))
+      expect(patchVm).toHaveBeenLastCalledWith('vm-01', { max_concurrency: 2 })
     } finally {
       h.unmount()
     }

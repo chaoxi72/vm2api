@@ -39,7 +39,7 @@ export function TooltipButton({
   contentClassName?: string
   buttonClassName?: string
   dataSlot?: string
-  onClick?: () => void
+  onClick?: (event: React.MouseEvent<HTMLButtonElement>) => void
   children: React.ReactNode
 }) {
   const btn = (
@@ -206,7 +206,7 @@ export function ModelDisplayWithRedirect({
   onRedirectClick,
 }: {
   row: UsageLogRow
-  onRedirectClick: () => void
+  onRedirectClick: (event: React.MouseEvent<HTMLButtonElement>) => void
 }) {
   const audit = resolveModelAuditDisplay(row)
   const model = audit.primaryBillingModel
@@ -247,7 +247,7 @@ export function ModelDisplayWithRedirect({
               data-codex-degraded='true'
               className='h-4 border-amber-500/40 bg-amber-500/15 px-1 text-[10px] font-medium whitespace-nowrap text-amber-800 dark:text-amber-300'
             >
-              降级
+              降级信号
             </Badge>
           </TooltipButton>
         ) : null}

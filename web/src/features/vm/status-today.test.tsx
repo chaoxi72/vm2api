@@ -156,24 +156,82 @@ it('shows Fable usage and the shared account limit without a Fable cap', () => {
     fable_inflight: 6,
     fable_max: 4,
   }
-  const html = renderToStaticMarkup(
-    <QueryClientProvider client={new QueryClient()}>
-      <VmStatusBoard
-        vm={slot}
-        acc={{}}
-        proxy={{}}
-        now={0}
-        cost={{ today: 0, w: 0, tok: 0, total: 0, req: 0 }}
-        split={null}
-        conc={concInfo(slot)}
-        rpm={null}
-        today={{ requests: 0, input: 0, output: 0 }}
-      />
-    </QueryClientProvider>
-  )
+  const board = (vm: Vm) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <VmStatusBoard
+          vm={vm}
+          acc={{}}
+          proxy={{}}
+          now={0}
+          cost={{ today: 0, w: 0, tok: 0, total: 0, req: 0 }}
+          split={null}
+          conc={concInfo(vm)}
+          rpm={null}
+          today={{ requests: 0, input: 0, output: 0 }}
+        />
+      </QueryClientProvider>
+    )
+  const html = board(slot)
 
   expect(html).toContain('Fable 已用')
   expect(html).not.toContain('并发 6/4')
   expect(html).toContain('同时请求数')
   expect(html).toContain('7/12')
+
+  const lowered = board({ ...slot, effective_max_concurrency: 10 })
+  expect(lowered).toContain('7/10')
+  expect(lowered).toContain('设置为 12，运行中的内核现在最多 10')
+})
+
+it('降智账号在现状和调度状态里写受限原因，不说「可以接推理」', () => {
+  const board = (slot: Vm) =>
+    renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <VmStatusBoard
+          vm={slot}
+          acc={{}}
+          proxy={{}}
+          now={0}
+          cost={{ today: 0, w: 0, tok: 0, total: 0, req: 0 }}
+          split={null}
+          conc={concInfo(slot)}
+          rpm={null}
+          today={{ requests: 0, input: 0, output: 0 }}
+        />
+      </QueryClientProvider>
+    ).replace(/<[^>]+>/g, '')
+  const codex: Vm = {
+    id: 'vm-cx',
+    platform: 'openai',
+    has_token: true,
+    schedulable: true,
+    proxy_id: 'px-1',
+    availability_state: 'available',
+    availability: { key: 'ok', usable: true, text: '可用' },
+  }
+  const restricted = board({
+    ...codex,
+    health_mode: 'enforce',
+    health_verdict: {
+      credential: { kind: 'valid' },
+      capacity: [],
+      path: { kind: 'ok' },
+      schedulability: { kind: 'eligible' },
+      findings: [],
+    },
+    openai_degradation: {
+      status: 'normal',
+      consecutive_degraded: 0,
+      restricted: true,
+    },
+  })
+  expect(restricted).not.toContain('这槽现在可以接推理')
+  expect(restricted).toContain('受限 · 模型降级')
+  const degraded = board({
+    ...codex,
+    openai_degradation: { status: 'degraded', consecutive_degraded: 1 },
+  })
+  expect(degraded).toContain('受限 · 降级，仍在接单')
+  expect(board(codex)).toContain('这槽现在可以接推理')
 })

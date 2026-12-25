@@ -211,6 +211,7 @@ fn codex_soft_quota_uses_snapshot_fraction_not_hardcoded_95() {
         codex_quota: CodexQuotaPolicy {
             new_session_ratio: 0.0,
             daily_session_limit: 0,
+            daily_image_limit: 0,
             limit_5h: 0.8,
             limit_7d: 1.0,
             account_max_concurrency: 0,
@@ -308,6 +309,7 @@ fn invalid_quota_fraction_falls_back_to_legacy_95() {
     let policy = CodexQuotaPolicy {
         new_session_ratio: 0.0,
         daily_session_limit: 0,
+        daily_image_limit: 0,
         limit_5h: f64::NAN,
         limit_7d: 1.0,
         account_max_concurrency: 0,
@@ -357,6 +359,7 @@ fn claude_nodes_follow_control_plane_quota_gate_instead_of_fixed_95() {
         codex_quota: CodexQuotaPolicy {
             new_session_ratio: 0.0,
             daily_session_limit: 0,
+            daily_image_limit: 0,
             limit_5h: 1.0,
             limit_7d: 1.0,
             account_max_concurrency: 0,
@@ -569,6 +572,7 @@ async fn three_main_pools_two_state_live_summary_and_codex_manual_clock_recovery
             codex_quota: CodexQuotaPolicy {
                 new_session_ratio: 0.0,
                 daily_session_limit: 0,
+                daily_image_limit: 0,
                 limit_5h: 0.80,
                 limit_7d: 0.95,
                 account_max_concurrency: 0,
@@ -763,12 +767,14 @@ async fn anthropic_native_gates_quota_override_fable_weekly_split_large_cold_all
         CompactString::const_new("claude-opus-5"),
     ];
     max_node.quota_override = Some(NodeQuotaOverride {
+        fable_plan_eligible: None,
         limit_5h: Some(0.90),
         limit_7d: Some(0.95),
         block_on_5h: None,
         block_on_7d: None,
         weekly_split: Some(true),
         daily_session_limit: Some(50),
+        daily_image_limit: None,
     });
 
     let mut tier_limits = BTreeMap::new();
@@ -1725,6 +1731,7 @@ async fn web_quota_config_and_slot_override_replace_hardcoded_85_and_90_threshol
             codex_quota: CodexQuotaPolicy {
                 new_session_ratio: 0.0,
                 daily_session_limit: 0,
+                daily_image_limit: 0,
                 limit_5h: 1.0,
                 limit_7d: 1.0,
                 account_max_concurrency: 0,
@@ -2105,6 +2112,7 @@ async fn per_slot_concurrency_and_rpm_exceed_tier_defaults_without_clamping() {
         sub_weight: 10,
         supported_models: vec![],
         capacity: NodeCapacityConfig {
+            sticky_overflow: 0,
             max_concurrency: 3,
             max_sessions: 10,
             max_primary_sessions: None,
@@ -2279,18 +2287,21 @@ fn codex_vm_honors_per_node_quota_override_limits_and_block_flags() {
     let policy = CodexQuotaPolicy {
         new_session_ratio: 0.0,
         daily_session_limit: 0,
+        daily_image_limit: 0,
         limit_5h: 0.90,
         limit_7d: 0.95,
         account_max_concurrency: 0,
     };
     let mut node = codex_node("c_ov", None, None);
     node.quota_override = Some(scheduler_proto::NodeQuotaOverride {
+        fable_plan_eligible: None,
         limit_5h: Some(0.60),
         limit_7d: Some(0.95),
         block_on_5h: Some(true),
         block_on_7d: Some(true),
         weekly_split: None,
         daily_session_limit: None,
+        daily_image_limit: None,
     });
     let pool = pool_with(node.clone());
     let snap = IndexedSnapshot::from_config(ConfigSnapshot {
@@ -2355,12 +2366,14 @@ fn codex_vm_honors_per_node_quota_override_limits_and_block_flags() {
     rt.apply_telemetry_synced(&NodeTelemetryUpdate {
         node_key: NodeKey::from("codex_vm:c_ov"),
         quota_override: Some(Some(scheduler_proto::NodeQuotaOverride {
+            fable_plan_eligible: None,
             limit_5h: Some(0.60),
             limit_7d: Some(0.95),
             block_on_5h: Some(false),
             block_on_7d: Some(true),
             weekly_split: None,
             daily_session_limit: None,
+            daily_image_limit: None,
         })),
         ..Default::default()
     });
@@ -2396,6 +2409,7 @@ async fn anthropic_exhaustion_guard_applies_even_when_block_on_5h_and_7d_are_dis
         sub_weight: 10,
         supported_models: vec![],
         capacity: NodeCapacityConfig {
+            sticky_overflow: 0,
             max_concurrency: 4,
             max_sessions: 4,
             max_primary_sessions: None,
@@ -2551,6 +2565,7 @@ async fn claude_family_never_admits_gemini_env_even_in_google_only_pool() {
         sub_weight: 10,
         supported_models: vec![],
         capacity: NodeCapacityConfig {
+            sticky_overflow: 0,
             max_concurrency: 4,
             max_sessions: 4,
             max_primary_sessions: None,
@@ -2698,6 +2713,7 @@ fn codex_new_session_gate_respects_own_pin_and_hard_stop() {
         codex_quota: CodexQuotaPolicy {
             new_session_ratio: 0.9,
             daily_session_limit: 0,
+            daily_image_limit: 0,
             limit_5h: 1.0,
             limit_7d: 1.0,
             account_max_concurrency: 0,
@@ -2760,6 +2776,7 @@ fn codex_new_session_gate_respects_own_pin_and_hard_stop() {
             &req,
             &nodes,
             None,
+            None,
             1000,
             pin,
             pin,
@@ -2788,6 +2805,63 @@ fn codex_new_session_gate_respects_own_pin_and_hard_stop() {
         let (ok, no) = filter_members_for(&snap, &snap.raw.pools[0], &req, &nodes, now, None, None);
         assert_eq!(ok.len(), want, "now={now} {no:?}");
     }
+}
+
+#[tokio::test]
+async fn codex_spent_week_blocks_pinned_tests_and_images_until_reset() {
+    use scheduler_core::{EngineOptions, ManualClock, SchedulerEngine};
+    use scheduler_proto::{BootstrapRequest, RestrictReason, Role, ScheduleError};
+
+    let now = 1_780_400_000_000;
+    let clock = Arc::new(ManualClock::new(now));
+    let engine = SchedulerEngine::with_clock(EngineOptions::default(), clock.clone());
+    let node = codex_node("weekly", None, None);
+    let key = node.node_key.clone();
+    engine.bootstrap(BootstrapRequest {
+        controller_epoch: "ep1".into(),
+        role: Role::Leader,
+        config_version: Some(1),
+        config_snapshot: ConfigSnapshot {
+            config_version: 1,
+            pools: vec![pool_with(node.clone())],
+            nodes: vec![node],
+            ..Default::default()
+        },
+        initial_telemetry: vec![NodeTelemetryUpdate {
+            node_key: key.clone(),
+            quota_util_7d_pct: Some(100.0),
+            quota_reset_7d_at_ms: Some(Some(now + 60_000)),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    let live = &engine.live_snapshot().nodes[0];
+    assert!(
+        live.restrict_reasons
+            .contains(&RestrictReason::Quota7dExhausted)
+    );
+    assert_eq!(live.restriction_until_ms, Some(now + 60_000));
+
+    let mut req = make_req("gpt-5.4", ModelFamily::Openai);
+    req.api_key_scope.allowed_pool_ids = vec![req.origin_pool_id.clone()];
+    req.api_key_scope.default_pool_id = Some(req.origin_pool_id.clone());
+    req.no_queue = true;
+    req.protocol = "openai.images".into();
+    assert!(matches!(
+        engine.acquire(req.clone()).await,
+        Err(ScheduleError::PoolExhausted { .. })
+    ));
+    req.protocol = "openai.responses".into();
+    req.is_admin_diagnostic = true;
+    req.pin_node_key = Some(key);
+    assert!(matches!(
+        engine.acquire(req.clone()).await,
+        Err(ScheduleError::NodeBusy { .. })
+    ));
+
+    clock.advance_ms(60_000);
+    assert!(!engine.live_snapshot().nodes[0].restricted);
+    engine.acquire(req).await.unwrap();
 }
 
 #[tokio::test]

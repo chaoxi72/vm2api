@@ -874,7 +874,9 @@ describe('GPT plan label follows OpenAI plan_type', () => {
     expect(openaiPlanLabel('prolite')).toBe('Pro 100')
     expect(openaiPlanLabel(' Pro ')).toBe('Pro 200')
     expect(openaiPlanLabel('promax')).toBe('Pro 500')
-    expect(openaiPlanLabel('self_serve_business_prolite')).toBe('Business')
+    expect(openaiPlanLabel('self_serve_business_prolite')).toBe(
+      'Business Premium'
+    )
     expect(openaiPlanLabel(null)).toBe('GPT')
     expect(openaiPlanLabel('future_plan')).toBe('future_plan')
   })
@@ -1516,7 +1518,13 @@ describe('saturation-split multi-reason badge priority: slot-level causes win', 
 
 describe('vmSessionOccupancy & seatTitle for OpenAI / Claude / Gemini', () => {
   it('excludes Codex display history when split seat counts are present', () => {
-    const vm: Vm = { id: 'history', platform: 'openai', sessions: { active: 2, max: 1 }, online_sessions: 0, held_sessions: 0 }
+    const vm: Vm = {
+      id: 'history',
+      platform: 'openai',
+      sessions: { active: 2, max: 1 },
+      online_sessions: 0,
+      held_sessions: 0,
+    }
     expect(vmSessionOccupancy(vm)).toMatchObject({ used: 0, isFull: false })
     expect(sessionBreakdown(vm)).toBe('在线 0 · 保留中 0')
     const history: Vm = {
@@ -1537,10 +1545,19 @@ describe('vmSessionOccupancy & seatTitle for OpenAI / Claude / Gemini', () => {
     expect(seatTitle(history)).toContain('在线 0 · 保留中 0')
   })
   it('falls back to the legacy total when a live node omits the split', () => {
-    const vm: Vm = { id: 'old', platform: 'anthropic', seats_used: 1, seats_max: 3 }
+    const vm: Vm = {
+      id: 'old',
+      platform: 'anthropic',
+      seats_used: 1,
+      seats_max: 3,
+    }
     expect(sessionBreakdown(vm)).toBe('占用 1')
-    expect(sessionBreakdown({ ...vm, online_sessions: 0, held_sessions: 0 })).toBe('占用 1')
-    expect(sessionBreakdown({ ...vm, online_sessions: 0, held_sessions: 1 })).toBe('在线 0 · 保留中 1')
+    expect(
+      sessionBreakdown({ ...vm, online_sessions: 0, held_sessions: 0 })
+    ).toBe('占用 1')
+    expect(
+      sessionBreakdown({ ...vm, online_sessions: 0, held_sessions: 1 })
+    ).toBe('在线 0 · 保留中 1')
   })
 
   it('separates OpenAI session occupancy from live inflight request count (capped and uncapped)', () => {
@@ -1613,5 +1630,27 @@ describe('vmSessionOccupancy & seatTitle for OpenAI / Claude / Gemini', () => {
     expect(vmRequestingCount(uncappedCodex)).toBe(3)
     expect(seatTitle(uncappedCodex)).toContain('会话占用 2/不限')
     expect(seatTitle(uncappedCodex)).toContain('请求中 3/4')
+  })
+  it('calls a session that only has queued requests 排队中', () => {
+    const waiting = {
+      index: 1,
+      session_id: 'root',
+      state: 'occupied',
+      inflight: 0,
+      subagents_queued: 2,
+    }
+    const claude: Vm = {
+      id: 'c',
+      seats_used: 0,
+      seats_max: 2,
+      seat_sessions: [waiting],
+    }
+    const codex: Vm = {
+      id: 'x',
+      platform: 'openai',
+      sessions: { active: 0, max: 2, items: [waiting] },
+    }
+    expect(seatTitle(claude)).toContain('#1 root 排队中')
+    expect(seatTitle(codex)).toContain('#1 root 排队中')
   })
 })

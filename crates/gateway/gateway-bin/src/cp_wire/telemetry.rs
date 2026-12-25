@@ -415,6 +415,33 @@ fn health_probe_update(key: &str, dp: DataPath, kept: &Value) -> Value {
     update
 }
 
+/// The slot count of the running kernel, and the one its next reload gives it. A
+/// kernel that reports no count is taken to run with the latter.
+fn kernel_slots(vm: &Value, routing: &Value, health: &Value) -> Option<Value> {
+    use vm2_slot::engine::{CragOpts, resolve_kernel_dataplane};
+    if !vm2_kernelops::health::process_up(health) {
+        return None;
+    }
+    let vm = vm2_slot::json_bridge::from_serde(vm);
+    let routing = vm2_slot::json_bridge::from_serde(routing);
+    let caps = health
+        .get("capabilities")
+        .map(vm2_slot::json_bridge::from_serde);
+    let opts = CragOpts {
+        headless_bridge: health["transport"] == "headless_bridge",
+        ..CragOpts::caps(caps.as_ref())
+    };
+    let (_, planned) = vm2_slot::capacity::kernel_slot_counts(
+        &vm,
+        &routing,
+        &opts,
+        &vm2_slot::env::SlotEnv::from_process(),
+        resolve_kernel_dataplane(&vm, &routing) == Some("crag"),
+    );
+    let running = vm2_slotjobs::health::running_slots(Some(health)).unwrap_or(planned);
+    Some(serde_json::json!({ "running": running as u32, "planned": planned as u32 }))
+}
+
 impl vm2_slotjobs::misc::PoolHealthPort for PoolHealth {
     fn housekeeping<'a>(&'a self) -> BoxFut<'a, ()> {
         Box::pin(async {})
@@ -429,13 +456,6 @@ impl vm2_slotjobs::misc::PoolHealthPort for PoolHealth {
             }
             let ttl = self.ttl();
             let dp = (self.data_path)(&v);
-            // `getWorkerHealth`: a fresh cached answer (same path, < ttl) is not re-probed.
-            let now = (self.now)();
-            if let Some(c) = self.cache.health.lock().get(&id) {
-                if c.data_path == dp && now - c.at_ms < ttl {
-                    return;
-                }
-            }
             let timeout = if dp == DataPath::Direct {
                 DIRECT_HEALTH_TIMEOUT_MS
             } else {
@@ -456,6 +476,9 @@ impl vm2_slotjobs::misc::PoolHealthPort for PoolHealth {
                 .record(&id, dp, value, started, now, timeout, ttl);
             let key = format!("claude_vm:{id}");
             let mut update = health_probe_update(&key, dp, &kept);
+            if let Some(slots) = kernel_slots(&v, &(self.routing)(), &kept) {
+                update["kernel_slots"] = slots;
+            }
             let window_ms = vm2_schedcfg::gate::worker_health_window_ms(ttl) as u64;
             if missed {
                 if let Some(fields) = update.as_object_mut() {
@@ -550,6 +573,7 @@ impl LiveBatch {
                 crag_admitted: None,
                 external_in_flight: ext,
                 daily_sessions_used: None,
+                daily_images_used: None,
             }
         };
         let gext = |key: &str, id: &str| {
@@ -689,6 +713,57 @@ impl LiveSources {
 mod health_probe_update_tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_cli_node_slot_has_no_room_for_extra_requests_and_a_small_crag_slot_has() {
+        let routing = json!({"slot_capacity":{"enabled":true}});
+        let slots = |vm: Value, health: Value| kernel_slots(&vm, &routing, &health);
+        let up = |capacity: Value| json!({"ok":true,"cli_pid":7,"pids":[7],"capacity":capacity});
+        // Pro: limit 2, one extra.
+        let wrap = json!({"id":"a","claude":{"subscription_type":"pro"},
+            "machine":{"memory":"1g","pids_limit":256}});
+        assert_eq!(
+            slots(wrap, up(json!(2))),
+            Some(json!({"running":2,"planned":2}))
+        );
+        let crag = json!({"id":"b","dataplane":"crag","runtime":{"type":"kvm"},
+            "claude":{"subscription_type":"pro"},"machine":{"memory":"512m"}});
+        assert_eq!(
+            slots(crag.clone(), up(json!(2))),
+            Some(json!({"running":2,"planned":3}))
+        );
+        assert_eq!(slots(crag, json!({"ok":false,"status":0})), None);
+    }
+
+    #[test]
+    fn the_request_limit_is_what_the_kernel_reports_or_its_slots() {
+        let limit = |health: Value| {
+            health_probe_update("claude_vm:vm1", DataPath::Direct, &health)["runtime_max_concurrency"]
+                .clone()
+        };
+        // kin-kernel runs one request per slot and reports no limit of its own.
+        assert_eq!(
+            limit(json!({"ok":true,"ready_slots":2,"memory":{"native_host":{"slots":3}}})),
+            json!(3)
+        );
+        // CRAG lowers its own limit under memory pressure.
+        assert_eq!(
+            limit(
+                json!({"ok":true,"ready_slots":2,"runnable_capacity":3,"effective_max_builders":1})
+            ),
+            json!(1)
+        );
+        // CRAG before 6.0.3 has no such limit, only how many requests it can run now.
+        assert_eq!(
+            limit(json!({"ok":true,"ready_slots":2,"capacity":4,"runnable_capacity":3})),
+            json!(3)
+        );
+        // The CLI is restarting: its slots are not known.
+        assert_eq!(
+            limit(json!({"ok":true,"ready_slots":0,"memory":{"ready_slots":0}})),
+            Value::Null
+        );
+    }
 
     #[test]
     fn pure_capacity_exhaustion_is_not_kernel_busy_but_is_reported_as_ready_slots() {
@@ -910,6 +985,43 @@ mod health_probe_update_tests {
                 "{record}"
             );
         }
+    }
+
+    /// An answer arrives a little after the tick that asked for it, so at the next tick it is not
+    /// yet one whole interval old.
+    #[tokio::test]
+    async fn every_maintenance_tick_probes_the_kernel() {
+        use vm2_slotjobs::misc::PoolHealthPort;
+        let clock = Arc::new(Mutex::new(0.0_f64));
+        let probes = Arc::new(Mutex::new(Vec::new()));
+        let pool = PoolHealth {
+            cache: Arc::new(WorkerHealthCache::default()),
+            probe: {
+                let (clock, probes) = (Arc::clone(&clock), Arc::clone(&probes));
+                Arc::new(move |_vm: Value, _timeout: u64| {
+                    probes.lock().push(*clock.lock());
+                    *clock.lock() += 20.0;
+                    Box::pin(async { json!({"ok": true}) })
+                })
+            },
+            data_path: Arc::new(|_: &Value| DataPath::Local),
+            routing: Arc::new(|| json!({})),
+            now: {
+                let clock = Arc::clone(&clock);
+                Arc::new(move || *clock.lock())
+            },
+            on_answer: Arc::new(|_| {}),
+        };
+        let vm = match vm2_slot::json_bridge::from_serde(&json!({"id": "vm1"})) {
+            JsValue::Object(o) => o,
+            _ => unreachable!(),
+        };
+        let ticks = [0.0, 5_000.0, 10_000.0];
+        for tick in ticks {
+            *clock.lock() = tick;
+            pool.refresh(&vm).await;
+        }
+        assert_eq!(*probes.lock(), ticks);
     }
 
     /// vm2api#4806 re-review: the gate is the running worker's fresh answer only. A missed probe
@@ -1202,8 +1314,8 @@ mod health_probe_update_tests {
         use compact_str::CompactString;
         use gateway_store::{ApiEndpointRecord, ApiKeyAuthRecord, FleetSnapshotStore};
         use gateway_upstream::{
-            ApiDirectClient, CragUdsClient, EnabledTargetPlatforms, FailoverRunner,
-            InboundEndpointKind, UnifiedExecutionOutcome, UnifiedRequestContext,
+            ApiDirectClient, CragUdsClient, FailoverRunner, InboundEndpointKind,
+            UnifiedExecutionOutcome, UnifiedRequestContext,
         };
         use http::{HeaderMap, StatusCode};
         use http_body_util::BodyExt;
@@ -1508,7 +1620,6 @@ mod health_probe_update_tests {
                     api_key: api_key.clone(),
                     client_ip: None,
                     device_id: None,
-                    enabled_platforms: EnabledTargetPlatforms::all(),
                 })
                 .await
                 .unwrap();
@@ -1601,7 +1712,6 @@ mod health_probe_update_tests {
                     api_key: api_key.clone(),
                     client_ip: None,
                     device_id: None,
-                    enabled_platforms: EnabledTargetPlatforms::all(),
                 })
                 .await
                 .unwrap();

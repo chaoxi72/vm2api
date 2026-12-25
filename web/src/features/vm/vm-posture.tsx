@@ -30,7 +30,11 @@ import { matchesKind, type VmKindFilter } from './vm-table'
 import { VendorIcon } from './vm-vendor-icon'
 
 const STATES = Object.keys(VM_STATES) as VmListState[]
-const POOLS = { claude: 'anthropic', gpt: 'openai', gemini: 'google' } as const
+export const POOLS = {
+  claude: 'anthropic',
+  gpt: 'openai',
+  gemini: 'google',
+} as const
 const PLATFORM_COLOR: Record<VmPlatform, string> = {
   claude: 'var(--brand-anthropic)',
   gpt: 'var(--chart-1)',
@@ -256,7 +260,7 @@ function OpenAiProfile({ vms }: { vms: Vm[] }) {
         ]}
       />
       <div className='ve-split'>
-        <Section title='降级检测' note='连续降智会转为受限' />
+        <Section title='降级检测' note='连续命中达到阈值才判为降级' />
         <Distribution
           parts={[
             {

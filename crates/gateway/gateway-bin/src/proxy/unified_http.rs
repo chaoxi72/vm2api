@@ -1,8 +1,8 @@
 use super::auth_quota::authenticate_and_gate_quota_inner;
 use super::{
-    GatewayDataPlane, GatewayHttpState, acquire_key_and_user_conc_or_429, current_time_ms,
-    extract_api_key_token_with_uri, extract_client_ip, extract_device_id, proxy_http_streaming,
-    rollback_rpm_bounded, to_enabled_target_platforms,
+    GatewayDataPlane, GatewayHttpState, acquire_key_and_user_conc_or_429, answer_unhandled,
+    current_time_ms, extract_api_key_token_with_uri, extract_client_ip, extract_device_id,
+    rollback_rpm_bounded,
 };
 use crate::decompress::{DecompressError, decompress_request_body_if_encoded};
 use crate::handover::InflightGuard;
@@ -72,6 +72,16 @@ fn estimate_request_tokens(body: &Bytes) -> u64 {
     input.saturating_add(output).max(1)
 }
 
+/// The pool-busy `429` in `proto`'s error envelope.
+pub(crate) fn pool_busy_response(proto: WireProtocol, retry_after_sec: u64) -> Response {
+    let canonical = gateway_upstream::pool_busy_canonical();
+    let mut resp = rendered_to_axum_response(write_error_as(proto, &canonical));
+    if let Ok(val) = HeaderValue::from_str(&retry_after_sec.to_string()) {
+        resp.headers_mut().insert(header::RETRY_AFTER, val);
+    }
+    resp
+}
+
 /// Context for one structured `warn!` per pre-commit failure in [`handle_unified_http_inner`].
 /// These 504s return before `UnifiedRequestContext` exists, so no usage/attempt row is written
 /// for them; without this log an operator cannot tell whether a request arrived or where it stalled.
@@ -133,14 +143,13 @@ pub(crate) fn body_read_error_response(
     }
 }
 
-/// Response extension set on anything streamed back from hosted Node: Node already owns that
-/// response's `x-request-id` header and `error.request_id`, so [`stamp_dataplane_response`] leaves
-/// it untouched (a Rust-generated id would disagree with Node's header).
+/// Response extension set on the fallback answer of [`answer_unhandled`]:
+/// [`stamp_dataplane_response`] adds neither `x-request-id` nor `error.request_id` to it.
 #[derive(Clone, Copy)]
-struct NodeProxiedResponse;
+struct UnstampedResponse;
 
-pub(crate) fn mark_node_proxied(mut resp: Response) -> Response {
-    resp.extensions_mut().insert(NodeProxiedResponse);
+pub(crate) fn mark_unstamped(mut resp: Response) -> Response {
+    resp.extensions_mut().insert(UnstampedResponse);
     resp
 }
 
@@ -179,7 +188,7 @@ impl IngressIdentity {
     }
 
     pub(crate) async fn finish(self, mut response: Response, proto: WireProtocol) -> Response {
-        if response.extensions().get::<NodeProxiedResponse>().is_some() {
+        if response.extensions().get::<UnstampedResponse>().is_some() {
             return response;
         }
         if let Ok(id) = HeaderValue::from_str(&self.id) {
@@ -201,8 +210,8 @@ const STAMP_MAX_ERROR_BODY_BYTES: u64 = 65_536;
 /// and backfill `error.request_id` on non-Gemini 4xx/5xx JSON error envelopes (`src/lib/core/errors.mjs` SSOT).
 ///
 /// This is the single place the id is attached: handlers render errors without knowing the
-/// request id, and the entry wrappers call this once on the way out. Responses proxied from hosted
-/// Node ([`mark_node_proxied`]) are left as Node produced them. Only bodies whose size is known up
+/// request id, and the entry wrappers call this once on the way out. Fallback answers
+/// ([`mark_unstamped`]) are left as they are. Only bodies whose size is known up
 /// front and `<= 64 KiB` are buffered; streamed or larger bodies keep the header but are never read.
 pub(crate) async fn stamp_dataplane_response(
     mut resp: Response,
@@ -211,7 +220,7 @@ pub(crate) async fn stamp_dataplane_response(
 ) -> Response {
     use axum::body::HttpBody;
 
-    if resp.extensions().get::<NodeProxiedResponse>().is_some() {
+    if resp.extensions().get::<UnstampedResponse>().is_some() {
         return resp;
     }
     let rid = req_id.trim();
@@ -316,7 +325,14 @@ async fn handle_unified_http_inner(
             .get::<super::CredentialTiming>()
             .copied()
             .unwrap_or_default();
+        // This event runs after credential policy. Keep the router clock
+        // separate so delayed auth isn't counted as socket backlog.
+        let route_to_http_us = req
+            .extensions()
+            .get::<super::IngressStart>()
+            .map(|start| start.0.elapsed().as_micros() as u64);
         tracing::debug!(target: "gateway_dispatch::http", request_id = %req_id,
+            route_to_http_us,
             credentials_us = timing.checked_us, lookup_us = timing.lookup_us,
             presented = timing.presented, lookups = timing.lookups);
     }
@@ -324,29 +340,6 @@ async fn handle_unified_http_inner(
         req.uri().path(),
         req.headers(),
     );
-
-    // Fast pre-body check: if a Gemini wire endpoint arrives and none of `gemini`, `api`, or the
-    // URL model's target family (`#70 B2`, e.g. `/v1beta/models/claude-sonnet-4-6:generateContent`)
-    // is enabled in `KIN_RUST_DATAPLANE_PLATFORMS`, stream-proxy straight to hosted Node!
-    // Standalone / explicitly Google AI Plan requests are strictly Rust-native and never fall back to Node.
-    if !is_explicit_gap {
-        if let InboundEndpointKind::Gemini { ref path_and_query } = endpoint_kind {
-            let (parser, _, _) =
-                gateway_proto::wire::gemini::parse_gemini_endpoint_path(path_and_query);
-            let url_model = parser.default_model.unwrap_or_default();
-            let enabled = to_enabled_target_platforms(state.dataplane_platforms);
-            let can_handle = state.dataplane_platforms.gemini
-                || state.dataplane_platforms.api
-                || gateway_upstream::classify_model_family_and_virtual_pool(
-                    &endpoint_kind,
-                    &url_model,
-                )
-                .is_some_and(|(fam, _)| enabled.allows_family_or_api(fam, enabled.api));
-            if !can_handle {
-                return mark_node_proxied(proxy_http_streaming(state, req, inflight).await);
-            }
-        }
-    }
 
     let Some(dp) = state.dataplane.as_ref() else {
         return localized_error_response(
@@ -358,7 +351,10 @@ async fn handle_unified_http_inner(
     };
 
     let routing_snap = dp.fleet_store.routing();
-    let eff_cfg = dp.failover.config().resolve_with_routing(&routing_snap.raw);
+    let eff_cfg = dp
+        .failover
+        .config()
+        .before_classification(&routing_snap.raw);
     let ordinary_deadline_ms =
         gateway_upstream::effective_pre_commit_deadline_ms(eff_cfg.total_retry_deadline_ms, false);
     let diag_deadline_ms =
@@ -505,27 +501,6 @@ async fn handle_unified_http_inner(
         };
 
     tracing::debug!(target: "gateway_dispatch::decoded", request_id = %req_id);
-    // Quick pre-auth platform fallback check so disabled platforms cleanly proxy to hosted Node
-    // even before API-key/inbound-gate evaluation on non-owned families.
-    if !is_explicit_gap && !state.dataplane_platforms.all_enabled() {
-        let model_probe = gateway_proto::convert::extract_inbound_facts(
-            &endpoint_kind,
-            &plain_bytes,
-            &parts.headers,
-        )
-        .map(|f| f.requested_model)
-        .unwrap_or_default();
-        if let Some((fam, _)) =
-            gateway_upstream::classify_model_family_and_virtual_pool(&endpoint_kind, &model_probe)
-        {
-            let enabled = to_enabled_target_platforms(state.dataplane_platforms);
-            if !enabled.allows_family_or_api(fam, enabled.api) {
-                let rebuilt = Request::from_parts(parts, Body::from(plain_bytes));
-                return mark_node_proxied(proxy_http_streaming(state, rebuilt, inflight).await);
-            }
-        }
-    }
-
     tracing::debug!(target: "gateway_dispatch::auth_start", request_id = %req_id);
     let consume_rpm = !endpoint_kind.is_count_tokens();
     let (api_key, rpm_reservation, ingress_permit) = match authenticate_and_gate_quota_inner(
@@ -570,8 +545,12 @@ async fn handle_unified_http_inner(
         api_key,
         client_ip: extract_client_ip(&parts.headers),
         device_id: extract_device_id(&parts.headers, None),
-        enabled_platforms: to_enabled_target_platforms(state.dataplane_platforms),
     });
+    let routing_snap = match ingress.routing_vendor(dp.fleet_store.as_ref()) {
+        Some(vendor) => dp.fleet_store.routing_for_vendor(routing_snap, vendor),
+        None => routing_snap,
+    };
+    let eff_cfg = dp.failover.config().resolve_with_routing(&routing_snap.raw);
     let keepalive_plan = ingress.keepalive(&routing_snap.raw, panel_diagnostics);
     // With pre-first-byte keepalive the client is never silent, so the 55s silent cap does not
     // apply; the runner narrows this outer bound per model family (Gemini first-byte budget).
@@ -627,7 +606,16 @@ async fn handle_unified_http_inner(
         )
         .await
         {
-            Ok(Ok(permit)) => permit,
+            Ok(Ok(permit)) => {
+                // This permit has its own token. An earlier combined admission
+                // was refused, voided or never sent. Record which one is live.
+                if tracing::enabled!(target: "gateway_dispatch::permit_fallback", tracing::Level::DEBUG)
+                {
+                    let lease_digest = gateway_store::sha256_hex(permit.slot_token.as_bytes());
+                    tracing::debug!(target: "gateway_dispatch::permit_fallback", request_id = %req_id, %lease_digest);
+                }
+                permit
+            }
             Ok(Err(resp)) => {
                 if let Some(reservation) = rpm_reservation {
                     rollback_rpm_bounded(
@@ -795,6 +783,9 @@ async fn handle_unified_http_inner(
             )
             .await
     };
+    // Scope the execution future itself so the keepalive task also passes
+    // admission ownership to its board grants, even on an early disconnect.
+    let (conc_permit, exec) = crate::execution::with_admission(conc_permit, exec);
     let result = match keepalive_plan {
         None => exec.await,
         Some(plan) => {
@@ -805,6 +796,7 @@ async fn handle_unified_http_inner(
                 user_agent: keepalive_user_agent,
                 pool_binding_mode,
                 is_explicit_gap,
+                panel_diagnostics,
             };
             let finish = move |res: Result<
                 Result<UnifiedExecutionOutcome, GatewayError>,
@@ -844,7 +836,7 @@ async fn handle_unified_http_inner(
             let inflight_owned =
                 Arc::try_unwrap(inflight).unwrap_or_else(|_| state.handover.track_request());
             let rebuilt = Request::from_parts(parts, Body::from(plain_bytes));
-            mark_node_proxied(proxy_http_streaming(state, rebuilt, inflight_owned).await)
+            mark_unstamped(answer_unhandled(state, rebuilt, inflight_owned).await)
         }
         Ok(UnifiedExecutionOutcome::Immediate(rendered)) => rendered_to_axum_response(rendered),
         Ok(UnifiedExecutionOutcome::Stream(stream_resp)) => {
@@ -865,8 +857,13 @@ async fn handle_unified_http_inner(
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
         }
         Err(e) => {
-            let (canonical, retry_after) =
-                unified_error_canonical(dp, pool_binding_mode, is_explicit_gap, e);
+            let (canonical, retry_after) = unified_error_canonical(
+                dp,
+                pool_binding_mode,
+                is_explicit_gap,
+                panel_diagnostics,
+                e,
+            );
             let mut resp = rendered_to_axum_response(write_error_as(proto, &canonical));
             if let Some(sec) = retry_after {
                 if let Ok(val) = HeaderValue::from_str(&sec.to_string()) {
@@ -883,6 +880,7 @@ fn unified_error_canonical(
     dp: &GatewayDataPlane,
     pool_binding_mode: PoolBindingMode,
     is_explicit_gap: bool,
+    panel_diagnostics: bool,
     err: GatewayError,
 ) -> (CanonicalStreamError, Option<u64>) {
     match err {
@@ -901,6 +899,20 @@ fn unified_error_canonical(
             None,
         ),
         GatewayError::Schedule(sched_err) => {
+            // Panel diagnostics keep the raw scheduler error. A strict Google AI Plan pool keeps
+            // its configuration hint below.
+            if !panel_diagnostics
+                && let Some(sec) = gateway_upstream::schedule_busy_retry_after(&sched_err)
+                && !(is_explicit_gap
+                    && crate::google_ai_plan_routes::strict_pool_google_ai_plan_exhausted_hint(
+                        dp,
+                        pool_binding_mode,
+                        &sched_err,
+                    )
+                    .is_some())
+            {
+                return (gateway_upstream::pool_busy_canonical(), Some(sec));
+            }
             let is_model_unsupported = matches!(
                 &sched_err,
                 scheduler_proto::ScheduleError::PoolExhausted { explain, .. }
@@ -991,6 +1003,7 @@ struct PreCommitErrorCtx {
     user_agent: String,
     pool_binding_mode: PoolBindingMode,
     is_explicit_gap: bool,
+    panel_diagnostics: bool,
 }
 
 impl PreCommitErrorCtx {
@@ -1049,6 +1062,7 @@ impl PreCommitErrorCtx {
                     &self.dp,
                     self.pool_binding_mode,
                     self.is_explicit_gap,
+                    self.panel_diagnostics,
                     e,
                 );
                 self.sse_error(canonical)

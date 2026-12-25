@@ -6,6 +6,8 @@ import {
 } from '@/types/panel-plugins'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
+import { apiKeysQueryOptions } from '@/features/keys/queries'
+import { vmsListQueryOptions } from '@/features/vm/queries'
 import { ClaudeTranslationPanel } from './claude-translation'
 
 const defaults: ClaudeTranslationConfig = {
@@ -13,9 +15,17 @@ const defaults: ClaudeTranslationConfig = {
   mode: 'zh-en',
   on_failure: 'forward',
   model: 'deepseek-flash',
+  api_base: '',
+  protocol: 'openai',
+  rule_scope: 'global',
+  rule_fallback: 'global',
+  api_key_rules: {},
+  account_rules: {},
   timeout_ms: 8000,
   adaptive_prompt: false,
   split_prompt: false,
+  translate_replies: false,
+  english_fallback: false,
   prompt_window_ms: 0,
   reply_reserve_ms: 15000,
   max_retries: 1,
@@ -35,6 +45,7 @@ const noTraffic: ClaudeTranslationStats = {
   tool_result: 0,
   english: 0,
   unchanged: 0,
+  recalled: 0,
   input_tokens: 0,
   output_tokens: 0,
   cost: 0,
@@ -54,7 +65,7 @@ function plugin(patch: {
     id: 'claude-translation',
     name: 'Claude 语言转换',
     description: '翻译发往 Claude 槽位的本轮用户输入',
-    version: '1.0.0',
+    version: '1.2.0',
     category: 'translation',
     builtin: true,
     enabled,
@@ -70,6 +81,26 @@ function plugin(patch: {
 
 function render(subject: ClaudeTranslationPlugin) {
   const client = new QueryClient()
+  client.setQueryData(apiKeysQueryOptions().queryKey, {
+    keys: [
+      {
+        id: 'key-one',
+        name: 'Deploy key',
+        key: 'raw-secret-that-must-not-render',
+        key_prefix: 'sk-vm-example',
+        key_suffix: '9876',
+      },
+    ],
+  })
+  client.setQueryData(vmsListQueryOptions().queryKey, {
+    items: [
+      { id: 'vm-tw', name: 'Taiwan' },
+      { id: 'vm-codex', name: 'Codex slot', platform: 'openai' },
+    ],
+    pool_queue: undefined,
+    main_pools: undefined,
+    viewer_usage: null,
+  })
   const html = renderToStaticMarkup(
     <QueryClientProvider client={client}>
       <ClaudeTranslationPanel plugin={subject} />
@@ -140,9 +171,45 @@ it('stays off with an environment key, and the form is ready before the switch',
   expect(html).not.toContain('已加密保存')
 })
 
+it('sets a direction per Claude account and keeps rules of removed ones', () => {
+  const html = render(
+    plugin({
+      enabled: true,
+      config: {
+        rule_scope: 'account',
+        rule_fallback: 'off',
+        account_rules: { 'vm-tw': 's2t', 'vm-gone': 'off' },
+      },
+    })
+  )
+  expect(html).toContain('Taiwan')
+  expect(html).toContain('vm-gone')
+  expect(html).toContain('已删除或不可见')
+  expect(html).not.toContain('Codex slot')
+  expect(html).not.toContain('Deploy key')
+  // Only a script conversion is in use: no provider settings.
+  expect(html).toContain('无需密钥')
+  expect(html).not.toContain('DeepSeek 模型')
+})
+
+it('sets a direction per key, masked, with the provider a rule needs', () => {
+  const html = render(
+    plugin({
+      config: {
+        mode: 's2t',
+        rule_scope: 'api_key',
+        api_key_rules: { 'key-one': 'zh-en' },
+      },
+    })
+  )
+  expect(html).toContain('sk-vm-example…9876')
+  expect(html).not.toContain('raw-secret-that-must-not-render')
+  expect(html).not.toContain('Taiwan')
+  expect(html).toContain('DeepSeek 模型')
+  expect(html).toContain('翻译时间窗上限')
+})
+
 it('offers four directions and a local test without cloud controls', () => {
-  // #4058 "offers local preview and separate reply consent without cloud controls"; the
-  // reply direction is not ported.
   const html = render(
     plugin({
       enabled: true,
@@ -203,4 +270,50 @@ it('explains why a key cannot be saved without a database secret', () => {
   const html = render(plugin({ config: { can_store: false } }))
   expect(html).toContain('未配置数据库密钥（VM2API_DB_SECRET）')
   expect(html).toMatch(/data-masked="true"[^>]*disabled=""/)
+})
+
+it('offers the reply-translation switch only for the bilingual and script modes', () => {
+  // zh-en: the bilingual transcript; s2t/t2s: the script modes with the English
+  // fallback; en-zh: Claude already answers in Chinese, nothing to append.
+  const zhEn = render(plugin({ enabled: true, config: { mode: 'zh-en' } }))
+  expect(zhEn).toContain('回复翻译（双语转录）')
+  expect(zhEn).not.toContain('简繁模式先译英文')
+
+  const s2t = render(
+    plugin({
+      enabled: true,
+      config: { mode: 's2t', translate_replies: true },
+    })
+  )
+  expect(s2t).toContain('回复翻译（双语转录）')
+  expect(s2t).toContain('简繁模式先译英文')
+
+  const enZh = render(plugin({ enabled: true, config: { mode: 'en-zh' } }))
+  expect(enZh).not.toContain('回复翻译（双语转录）')
+})
+
+it('按实际账号和 Key 方向显示回复选项，而不是只看全局方向', () => {
+  const account = render(
+    plugin({
+      config: {
+        mode: 'en-zh',
+        rule_scope: 'account',
+        rule_fallback: 'off',
+        account_rules: { a: 's2t' },
+      },
+    })
+  )
+  expect(account).toContain('回复翻译（双语转录）')
+  expect(account).toContain('简繁模式先译英文')
+  const key = render(
+    plugin({
+      config: {
+        mode: 'zh-en',
+        rule_scope: 'api_key',
+        rule_fallback: 'off',
+        api_key_rules: { k: 'off' },
+      },
+    })
+  )
+  expect(key).not.toContain('回复翻译（双语转录）')
 })

@@ -205,6 +205,7 @@ fn parse_quota_override(raw: &Value) -> Result<Value, String> {
             "block_on_7d",
             "weekly_split",
             "daily_session_limit",
+            "daily_image_limit",
         ];
         if !known.contains(&k.as_str()) {
             return Err(format!("quota_override.{k} is not supported"));
@@ -218,7 +219,7 @@ fn parse_quota_override(raw: &Value) -> Result<Value, String> {
                     return Err(format!("quota_override.{k} must be a boolean"));
                 }
             }
-            "daily_session_limit" => {
+            "daily_session_limit" | "daily_image_limit" => {
                 let ok = matches!(v, Value::Number(n) if n.as_f64().is_some_and(|f| f.fract() == 0.0 && (0.0..=100_000.0).contains(&f)));
                 if !ok {
                     return Err(format!(
@@ -643,12 +644,22 @@ async fn run_patch(
     };
     if is_codex {
         if let Some(Value::Object(map)) = quota.as_ref() {
-            if map.keys().any(|k| k != "limit_5h" && k != "limit_7d") {
+            if map
+                .keys()
+                .any(|k| k != "limit_5h" && k != "limit_7d" && k != "daily_image_limit")
+            {
                 return fail(
                     StatusCode::BAD_REQUEST,
                     json!({ "ok": false, "error": { "code": "gpt_quota_override_forbidden", "message": "GPT slots do not use Claude quota tiers" } }),
                 );
             }
+        }
+    } else if let Some(Value::Object(map)) = quota.as_ref() {
+        if map.contains_key("daily_image_limit") {
+            return fail(
+                StatusCode::BAD_REQUEST,
+                json!({ "ok": false, "error": { "code": "claude_image_limit_forbidden", "message": "Claude slots do not use OpenAI daily image limits" } }),
+            );
         }
     }
     if has_max_sessions && !is_codex {
@@ -766,7 +777,8 @@ async fn run_patch(
             ops.account_limits(&obj_value(&record), true, false);
         }
         if let Some(runtime) = rt {
-            if has_slots {
+            // The Codex kernel enforces the account's request limit itself.
+            if has_slots || (has_conc && is_codex) {
                 runtime.project_kernel_config(&obj_value(&record)).await;
             }
             runtime.scheduler_changed();
@@ -1235,8 +1247,10 @@ pub(crate) fn resolve_inherit(routing: &Value, vm: &Value) -> (f64, f64) {
         let p = super::summary::normalize_openai_quota_policy(path_v(routing, &["codex", "quota"]));
         return (
             number(
-                vm2_core::routing::capacity::table(routing)
-                    [vm2_core::routing::capacity::openai_key(vm)]
+                vm2_core::routing::capacity::row(
+                    routing,
+                    vm2_core::routing::capacity::openai_key(vm),
+                )
                 .get("max_concurrency"),
             ),
             number(p.get("max_rpm")).max(0.0),
@@ -1253,8 +1267,10 @@ pub(crate) fn resolve_inherit(routing: &Value, vm: &Value) -> (f64, f64) {
     let p = super::quota::resolve_tier_policy(routing.get("tiers"), tier);
     (
         number(
-            vm2_core::routing::capacity::table(routing)
-                [vm2_core::routing::capacity::claude_key(vm, None)]
+            vm2_core::routing::capacity::row(
+                routing,
+                vm2_core::routing::capacity::claude_key(vm, None),
+            )
             .get("max_concurrency"),
         ),
         number(p.get("max_rpm")),

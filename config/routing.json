@@ -165,8 +165,7 @@
     },
     "convert": {
       "chat_to_codex": true,
-      "completions_to_codex": true,
-      "anthropic_to_codex": false
+      "completions_to_codex": true
     },
     "clients": {
       "official_codex": "allow",
@@ -240,8 +239,7 @@
       "ttl_seconds": 3600
     },
     "failover": {
-      "max_account_switches": 3,
-      "quota_cooldown_ms": 60000
+      "max_account_switches": 3
     },
     "shm": {
       "require_shm": true,

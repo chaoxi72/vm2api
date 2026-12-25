@@ -20,6 +20,7 @@ import {
   supportsOfficialCc,
 } from '@/lib/cred-type'
 import { concInfo, rpmInfo, vmCost, weeklySplitInfo } from '@/lib/fable-status'
+import { untilNextPoll } from '@/lib/query-poll'
 import { consumeSubmitEnter } from '@/lib/submit-enter'
 import { isCodexVm, slotCodeOf, slotDisplayTitle } from '@/lib/vm-kind'
 import {
@@ -172,7 +173,10 @@ export function VmDetailBody({
   })
   const detail = useQuery({
     ...vmQueryOptions(id),
-    refetchInterval: wantedTab === 'seed' ? SEED_TAB_POLL_MS : false,
+    refetchInterval:
+      wantedTab === 'seed'
+        ? ({ state }) => untilNextPoll(state, SEED_TAB_POLL_MS)
+        : false,
   })
   const seed = useQuery({
     ...vmSeedQueryOptions(id),
@@ -467,7 +471,9 @@ export function VmDetailBody({
       <VmWriteGuard />
       <QueryGate
         loading={detail.isLoading && !listVm}
-        error={detail.error}
+        error={detail.data ? null : detail.error}
+        staleError={detail.data ? detail.error : null}
+        onRetry={() => void detail.refetch()}
         skeleton={<VmDetailSkeleton />}
       >
         <div className='mb-4 flex min-w-0 flex-wrap items-center gap-2'>
@@ -867,7 +873,7 @@ export function VmDetailBody({
                 {vm.name && vm.name !== id ? `${vm.name} · ` : ''}
                 {id}
               </p>
-              <p className='mt-2'>换用当前 kernel、cli-node 与 Go 遥测容器。</p>
+              <p className='mt-2'>换用当前 kernel 与 cli-node 重建容器。</p>
             </>
           }
           confirmText={resetMode === 'keep' ? '保留原数据重建' : '重建新特征'}
