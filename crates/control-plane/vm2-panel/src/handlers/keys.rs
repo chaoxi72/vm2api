@@ -2343,7 +2343,7 @@ async fn update_inner(
         None
     };
     let mut input = normalize_panel_api_key_input(body, auth, admin);
-    if resource_edit {
+    if resource_edit || !has_own(body, "user_id") {
         input["user_id"] = current["user_id"].clone();
     }
     let tier = if admin {

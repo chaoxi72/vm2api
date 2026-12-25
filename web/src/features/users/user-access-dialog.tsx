@@ -174,6 +174,7 @@ export function UserAccessDialog({
           : null
 
       const payload: Record<string, unknown> = {
+        user_id: user.id,
         pool_binding_mode:
           scopeMode === 'strict_pool' ? 'strict_pool' : 'legacy_scope',
         default_pool_id: effDefault,
