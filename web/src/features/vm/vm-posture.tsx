@@ -373,7 +373,11 @@ function PlatformLevels({
         <span className='hd'>成功率</span>
         <span className='hd'>5H 剩余</span>
         <span className='hd'>7D 剩余</span>
-        {VM_PLATFORMS.filter((key) => key !== 'gemini' || showGoogle).map(
+        {VM_PLATFORMS.filter(
+          (key) =>
+            (key !== 'gemini' || showGoogle) &&
+            (key !== 'claude' || vms.some((vm) => matchesKind(vm, 'claude')))
+        ).map(
           (key) => {
             const items = vms.filter((vm) => matchesKind(vm, key))
             const health = healthSummary(fleetSummary(items).health)

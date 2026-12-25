@@ -863,10 +863,17 @@ pub fn register(
                 let bg = bg.clone();
                 Box::pin(async move {
                     if let Err(error) = bg.check_models().await {
-                        tracing::warn!(
-                            code = error.code(),
-                            "Gemini host inventory unavailable for model tests"
-                        );
+                        if error.code() == "gemini_host_socket_missing" {
+                            tracing::debug!(
+                                code = error.code(),
+                                "Gemini host inventory unavailable for model tests"
+                            );
+                        } else {
+                            tracing::warn!(
+                                code = error.code(),
+                                "Gemini host inventory unavailable for model tests"
+                            );
+                        }
                     }
                     Ok(JobOutcome::Done)
                 })
