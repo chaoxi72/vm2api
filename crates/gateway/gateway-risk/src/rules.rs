@@ -61,19 +61,30 @@ pub fn strip_claude_code_1m_suffix(model: &str) -> &str {
     }
 }
 
-/// Check API key `allowed_models` allowlist matching `src/lib/admin/key-models.mjs`.
+/// Check API key `allowed_models` allowlist, aligned with `ApiKeyAuthRecord::allows_model`
+/// (`*`, `prefix*` wildcards, `[1m]` suffix normalization, case-insensitive).
 pub fn key_allows_model(api_key: &ApiKeyAuthRecord, model: &str) -> bool {
-    if api_key.role.eq_ignore_ascii_case("master") || api_key.allowed_models.is_empty() {
+    if api_key.is_master_session() || api_key.allowed_models.is_empty() {
         return true;
     }
     let want = strip_claude_code_1m_suffix(model).to_lowercase();
     if want.is_empty() {
         return false;
     }
-    api_key
-        .allowed_models
-        .iter()
-        .any(|allowed| strip_claude_code_1m_suffix(allowed).to_lowercase() == want)
+    if api_key.allows_model(model) {
+        return true;
+    }
+    api_key.allowed_models.iter().any(|allowed| {
+        let pat = strip_claude_code_1m_suffix(allowed).to_lowercase();
+        if pat.is_empty() {
+            return false;
+        }
+        if pat == "*" || pat == want {
+            return true;
+        }
+        pat.strip_suffix('*')
+            .is_some_and(|prefix| want.starts_with(prefix))
+    })
 }
 
 pub fn is_openai_platform_model(model: &str) -> bool {
@@ -1611,6 +1622,55 @@ mod tests {
             strip_claude_code_1m_suffix("claude-模型 [1M]"),
             "claude-模型"
         );
+    }
+
+    #[test]
+    fn key_allows_model_supports_exact_wildcards_1m_suffix_and_case_insensitivity() {
+        let key_with = |role: &str, models: &[&str]| ApiKeyAuthRecord {
+            id: CompactString::const_new("ak-test"),
+            role: CompactString::new(role),
+            allowed_models: models.iter().map(|m| CompactString::new(*m)).collect(),
+            ..ApiKeyAuthRecord::default()
+        };
+
+        // Master / empty allowlist always allowed.
+        assert!(key_allows_model(
+            &key_with("master", &["gpt-5.4"]),
+            "claude-opus-4-6"
+        ));
+        assert!(key_allows_model(&key_with("user", &[]), "claude-opus-4-6"));
+
+        // Exact match with [1m] suffix & case insensitivity.
+        let exact = key_with("user", &["claude-sonnet-4-6", "GPT-5.4[1m]"]);
+        assert!(key_allows_model(&exact, "claude-sonnet-4-6"));
+        assert!(key_allows_model(&exact, "CLAUDE-SONNET-4-6[1M]"));
+        assert!(key_allows_model(&exact, "gpt-5.4"));
+        assert!(key_allows_model(&exact, "gpt-5.4[1m]"));
+        assert!(!key_allows_model(&exact, "claude-sonnet-4-6-20250514"));
+        assert!(!key_allows_model(&exact, "claude-opus-4-6"));
+        assert!(!key_allows_model(&exact, ""));
+        assert!(!key_allows_model(&exact, "   [1m] "));
+
+        // Catch-all `*` wildcard.
+        let star = key_with("user", &[" * "]);
+        assert!(key_allows_model(&star, "gpt-5.4"));
+        assert!(key_allows_model(&star, "claude-opus-4-6[1m]"));
+        assert!(!key_allows_model(&star, ""));
+        assert!(!key_allows_model(&star, "[1m]"));
+
+        // Prefix `prefix*` wildcards (case-insensitive + [1m] suffix stripped).
+        let prefixed = key_with("user", &["GPT-5*", "claude-sonnet-*", ""]);
+        assert!(key_allows_model(&prefixed, "gpt-5"));
+        assert!(key_allows_model(&prefixed, "gpt-5.4"));
+        assert!(key_allows_model(&prefixed, "gpt-5.4-mini[1m]"));
+        assert!(key_allows_model(&prefixed, "CLAUDE-SONNET-4-6[1M]"));
+        assert!(!key_allows_model(&prefixed, "gpt-4o"));
+        assert!(!key_allows_model(&prefixed, "claude-opus-4-6"));
+        assert!(!key_allows_model(&prefixed, "   "));
+
+        // Helium alias parity with ApiKeyAuthRecord::allows_model.
+        let helium = key_with("user", &["gemini-4-helium"]);
+        assert!(key_allows_model(&helium, "gemini-helium"));
     }
 
     #[test]

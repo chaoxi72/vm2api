@@ -51,14 +51,14 @@ pub fn handlers() -> Vec<(Method, &'static str, MethodRouter<PanelState>)> {
 /// A `PanelUserStore` rejection (`err.code`, `err.message`).
 #[derive(Debug)]
 struct UserError {
-    code: &'static str,
+    code: String,
     message: String,
 }
 
 impl UserError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.into(),
             message: message.into(),
         }
     }
@@ -190,9 +190,15 @@ fn services(state: &PanelState) -> Result<&crate::services::PanelData, NoData> {
     state.data.as_ref().ok_or(NoData)
 }
 
-/// `readBody(req, 8192).catch(() => ({}))`.
+/// `readBody(req, limit).catch(() => ({}))`.
 async fn read_body_or_empty(body: Body) -> Value {
     read_json_body(body, 8192)
+        .await
+        .unwrap_or_else(|_| Value::Object(Map::new()))
+}
+
+async fn read_create_body_or_empty(body: Body) -> Value {
+    read_json_body(body, 32 * 1024)
         .await
         .unwrap_or_else(|_| Value::Object(Map::new()))
 }
@@ -269,7 +275,7 @@ async fn create_user(State(state): State<PanelState>, body: Body) -> Response {
         Ok(s) => s,
         Err(r) => return r.into_response(),
     };
-    let body = read_body_or_empty(body).await;
+    let body = read_create_body_or_empty(body).await;
     if body.is_null() {
         return store_failure(null_read("username"), "create_failed");
     }
@@ -328,6 +334,20 @@ async fn create(
     };
     let hash = crate::password::hash_password(&assert_password(password)?);
     let role = assert_role(state, Some(&role_value))?;
+    let key_opts = crate::handlers::keys::parse_default_user_key_options(body).map_err(|e| {
+        UserError::new(
+            e.code.unwrap_or_else(|| "invalid_key_options".to_owned()),
+            e.message,
+        )
+    })?;
+    let key_binding = crate::handlers::keys::resolve_default_user_key_binding(svc, &key_opts)
+        .await
+        .map_err(|e| {
+            UserError::new(
+                e.code.unwrap_or_else(|| "invalid_pool_binding".to_owned()),
+                e.message,
+            )
+        })?;
     let now = svc.store.now_iso();
     let input = UserInput {
         id: random_uuid(),
@@ -350,7 +370,15 @@ async fn create(
         Ok(Some(rec)) => {
             // Every user receives one server-managed API key. The plaintext is retained only in
             // the encrypted key material and is never included in the user response.
-            if let Err(error) = crate::handlers::keys::ensure_default_user_key(state, svc, &rec.id).await {
+            if let Err(error) = crate::handlers::keys::provision_default_user_key_with_binding(
+                state,
+                svc,
+                &rec.id,
+                &key_opts,
+                key_binding.as_ref(),
+            )
+            .await
+            {
                 tracing::warn!(user_id = %rec.id, error = %error, "failed to provision default user API key");
             }
             Ok(rec)

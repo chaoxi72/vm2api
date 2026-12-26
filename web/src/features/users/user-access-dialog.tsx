@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiKeyItem } from '@/types/panel-keys'
 import type { SchedulerPool } from '@/types/panel-pools'
 import type { PanelUser } from '@/types/panel-users'
@@ -30,20 +30,167 @@ import {
 } from '@/components/ui/select'
 import { apiKeysQueryOptions } from '@/features/keys/queries'
 import { parseModelList } from '@/features/keys/key-payload'
+import type { PolicyPayload } from '@/features/models/policy'
+import { modelPolicyQueryOptions } from '@/features/models/queries'
 import { POOL_ROLE_LABELS } from '@/features/pools/pool-rules'
 import { SCHEDULER_POOLS_KEY } from '@/features/pools/queries'
 import { usersQueryOptions } from './queries'
 
-const PRESET_CODEX_MODELS = [
+// eslint-disable-next-line react-refresh/only-export-components
+export const FALLBACK_CODEX_MODELS = [
   'gpt-6.3-astra',
   'gpt-6.2-sol',
   'gpt-6.1-sol',
   'gpt-6-luna',
   'gpt-5.4',
   'gpt-5.4-mini',
+  'gpt-5.3-codex',
 ] as const
 
+function isGptOrCodexModelId(id: string, family?: string): boolean {
+  const trimmed = String(id || '').trim()
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return false
+  if (/^gpt-image/i.test(trimmed)) return false
+  const fam = String(family || '')
+    .trim()
+    .toLowerCase()
+  if (fam === 'codex' || fam === 'gpt' || fam === 'openai') return true
+  return /^gpt/i.test(trimmed) || /codex/i.test(trimmed)
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function extractCodexPolicyModels(
+  data: PolicyPayload | undefined | null
+): string[] {
+  const fromPolicy = data?.policy?.models
+  let entries: Array<{
+    id: string
+    enabled?: boolean
+    sort?: number
+    family?: string
+  }> = []
+
+  if (
+    fromPolicy &&
+    typeof fromPolicy === 'object' &&
+    !Array.isArray(fromPolicy)
+  ) {
+    entries = Object.entries(fromPolicy)
+      .filter(([, cfg]) => cfg && typeof cfg === 'object')
+      .map(([id, cfg]) => ({
+        id,
+        enabled: cfg.enabled,
+        sort: cfg.sort,
+        family: cfg.family,
+      }))
+  } else if (Array.isArray(data?.models)) {
+    entries = data.models
+      .filter((m) => m && typeof m === 'object' && typeof m.id === 'string')
+      .map((m) => ({
+        id: m.id,
+        enabled: m.enabled,
+        sort: m.sort,
+        family: m.family,
+      }))
+  }
+
+  const sorted = entries
+    .filter(
+      (entry) =>
+        entry.enabled !== false &&
+        isGptOrCodexModelId(entry.id, entry.family)
+    )
+    .sort((a, b) => {
+      const sa =
+        typeof a.sort === 'number' && Number.isFinite(a.sort) ? a.sort : 100
+      const sb =
+        typeof b.sort === 'number' && Number.isFinite(b.sort) ? b.sort : 100
+      return sa - sb || a.id.localeCompare(b.id)
+    })
+
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of sorted) {
+    const key = entry.id.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry.id)
+  }
+  return out
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function resolveModelChips(
+  policyData: PolicyPayload | undefined | null,
+  assignedModels: readonly string[]
+): string[] {
+  const live = extractCodexPolicyModels(policyData)
+  const base = live.length > 0 ? live : [...FALLBACK_CODEX_MODELS]
+  const seen = new Set(base.map((m) => m.toLowerCase()))
+  const extra: string[] = []
+  for (const m of assignedModels) {
+    const key = m.toLowerCase()
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    extra.push(m)
+  }
+  return [...base, ...extra]
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function extractModelDisplayNames(
+  policyData: PolicyPayload | undefined | null
+): Map<string, string> {
+  const map = new Map<string, string>()
+  const fromPolicy = policyData?.policy?.models
+  if (
+    fromPolicy &&
+    typeof fromPolicy === 'object' &&
+    !Array.isArray(fromPolicy)
+  ) {
+    for (const [id, cfg] of Object.entries(fromPolicy)) {
+      if (cfg?.display_name) map.set(id.toLowerCase(), cfg.display_name)
+    }
+  } else if (Array.isArray(policyData?.models)) {
+    for (const item of policyData.models) {
+      if (item?.id && item.display_name) {
+        map.set(item.id.toLowerCase(), item.display_name)
+      }
+    }
+  }
+  return map
+}
+
+// eslint-disable-next-line react-refresh/only-export-components
+export function eligibleOpenAiPools(
+  pools: readonly SchedulerPool[]
+): SchedulerPool[] {
+  return pools.filter(
+    (p) =>
+      p.enabled &&
+      (p.provider_scope === 'openai' ||
+        p.provider_scope === 'mixed' ||
+        !p.provider_scope)
+  )
+}
+
 type PoolScopeMode = 'all' | 'strict_pool'
+
+function initialAccessState(userKey: ApiKeyItem | null) {
+  const isStrict =
+    userKey?.pool_binding_mode === 'strict_pool' &&
+    (userKey.allowed_pool_ids?.length ?? 0) > 0
+  const ids = isStrict ? [...(userKey?.allowed_pool_ids ?? [])] : []
+  return {
+    scopeMode: (isStrict ? 'strict_pool' : 'all') as PoolScopeMode,
+    selectedPoolIds: ids,
+    defaultPoolId: isStrict ? userKey?.default_pool_id || ids[0] || '' : '',
+    modelsText: (userKey?.allowed_models ?? []).join(', '),
+    maxConc: String(userKey?.max_concurrency ?? 0),
+    rpm: String(userKey?.rpm ?? 0),
+    tpm: String(userKey?.tpm ?? 0),
+  }
+}
 
 type KeyMutationResponse = {
   ok?: boolean
@@ -87,55 +234,106 @@ export function UserAccessDialog({
 }) {
   const qc = useQueryClient()
 
-  const eligiblePools = useMemo(
-    () =>
-      pools.filter(
-        (p) =>
-          p.enabled &&
-          (p.provider_scope === 'openai' ||
-            p.provider_scope === 'mixed' ||
-            !p.provider_scope)
-      ),
-    [pools]
-  )
+  const eligiblePools = useMemo(() => eligibleOpenAiPools(pools), [pools])
 
-  const [scopeMode, setScopeMode] = useState<PoolScopeMode>('all')
-  const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([])
-  const [defaultPoolId, setDefaultPoolId] = useState<string>('')
-  const [modelsText, setModelsText] = useState('')
-  const [maxConc, setMaxConc] = useState('0')
-  const [rpm, setRpm] = useState('0')
-  const [tpm, setTpm] = useState('0')
+  const policyQ = useQuery({
+    ...modelPolicyQueryOptions('openai'),
+    enabled: open,
+  })
+
+  const initialDraft = initialAccessState(open && user ? userKey : null)
+  const [scopeMode, setScopeMode] = useState<PoolScopeMode>(
+    initialDraft.scopeMode
+  )
+  const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>(
+    initialDraft.selectedPoolIds
+  )
+  const [defaultPoolId, setDefaultPoolId] = useState<string>(
+    initialDraft.defaultPoolId
+  )
+  const [modelsText, setModelsText] = useState(initialDraft.modelsText)
+  const [maxConc, setMaxConc] = useState(initialDraft.maxConc)
+  const [rpm, setRpm] = useState(initialDraft.rpm)
+  const [tpm, setTpm] = useState(initialDraft.tpm)
   const [issuedKey, setIssuedKey] = useState('')
   const [copied, setCopied] = useState(false)
 
+  const sessionRef = useRef<{
+    open: boolean
+    userId: string | null
+    keyId: string | null
+    justIssued: boolean
+  }>({
+    open: Boolean(open && user),
+    userId: open && user ? user.id : null,
+    keyId: open && user ? (userKey?.id ?? null) : null,
+    justIssued: false,
+  })
+
   useEffect(() => {
-    if (!open || !user) return
-    const isStrict =
-      userKey?.pool_binding_mode === 'strict_pool' &&
-      (userKey.allowed_pool_ids?.length ?? 0) > 0
-    setScopeMode(isStrict ? 'strict_pool' : 'all')
-    const ids = isStrict ? [...(userKey?.allowed_pool_ids ?? [])] : []
-    setSelectedPoolIds(ids)
-    setDefaultPoolId(
-      isStrict
-        ? userKey?.default_pool_id || ids[0] || ''
-        : ''
-    )
-    setModelsText((userKey?.allowed_models ?? []).join(', '))
-    setMaxConc(String(userKey?.max_concurrency ?? 0))
-    setRpm(String(userKey?.rpm ?? 0))
-    setTpm(String(userKey?.tpm ?? 0))
-    setIssuedKey('')
-    setCopied(false)
+    const prev = sessionRef.current
+    if (!open || !user) {
+      const empty = initialAccessState(null)
+      setScopeMode(empty.scopeMode)
+      setSelectedPoolIds(empty.selectedPoolIds)
+      setDefaultPoolId(empty.defaultPoolId)
+      setModelsText(empty.modelsText)
+      setMaxConc(empty.maxConc)
+      setRpm(empty.rpm)
+      setTpm(empty.tpm)
+      setIssuedKey('')
+      setCopied(false)
+      sessionRef.current = {
+        open: false,
+        userId: null,
+        keyId: null,
+        justIssued: false,
+      }
+      return
+    }
+
+    const nextKeyId = userKey?.id ?? null
+    const isNewSession = !prev.open || prev.userId !== user.id
+    const keyChangedWithoutIssue = prev.keyId !== nextKeyId && !prev.justIssued
+
+    if (isNewSession || keyChangedWithoutIssue) {
+      const next = initialAccessState(userKey)
+      setScopeMode(next.scopeMode)
+      setSelectedPoolIds(next.selectedPoolIds)
+      setDefaultPoolId(next.defaultPoolId)
+      setModelsText(next.modelsText)
+      setMaxConc(next.maxConc)
+      setRpm(next.rpm)
+      setTpm(next.tpm)
+      if (isNewSession) {
+        setIssuedKey('')
+        setCopied(false)
+      }
+      sessionRef.current = {
+        open: true,
+        userId: user.id,
+        keyId: nextKeyId,
+        justIssued: isNewSession ? false : prev.justIssued,
+      }
+    }
   }, [open, user, userKey])
 
   const parsedModels = useMemo(() => parseModelList(modelsText), [modelsText])
+  const modelChips = useMemo(
+    () => resolveModelChips(policyQ.isError ? undefined : policyQ.data, parsedModels),
+    [policyQ.isError, policyQ.data, parsedModels]
+  )
+  const displayNameById = useMemo(
+    () => extractModelDisplayNames(policyQ.isError ? undefined : policyQ.data),
+    [policyQ.isError, policyQ.data]
+  )
 
   function toggleModelChip(model: string) {
-    const exists = parsedModels.includes(model)
+    const exists = parsedModels.some(
+      (m) => m.toLowerCase() === model.toLowerCase()
+    )
     const next = exists
-      ? parsedModels.filter((m) => m !== model)
+      ? parsedModels.filter((m) => m.toLowerCase() !== model.toLowerCase())
       : [...parsedModels, model]
     setModelsText(next.join(', '))
   }
@@ -200,6 +398,9 @@ export function UserAccessDialog({
         method: 'POST',
         body: JSON.stringify({
           name: `${user.username}-key`,
+          category: 'oauth',
+          permission_tier: 'platform',
+          group_type: 'all',
           user_id: user.id,
           ...payload,
         }),
@@ -207,9 +408,12 @@ export function UserAccessDialog({
       return { created: true, plainKey: extractPlainKey(res) }
     },
     onSuccess: async ({ created, plainKey }) => {
+      if (created && plainKey) {
+        sessionRef.current.justIssued = true
+        setIssuedKey(plainKey)
+      }
       await refreshAll()
       if (created && plainKey) {
-        setIssuedKey(plainKey)
         toast.success(`已为用户「${user?.username}」签发密钥并保存权限`)
       } else {
         toast.success(`已更新用户「${user?.username}」的分组池与模型权限`)
@@ -229,9 +433,12 @@ export function UserAccessDialog({
       return extractPlainKey(res)
     },
     onSuccess: async (plainKey) => {
+      if (plainKey) {
+        sessionRef.current.justIssued = true
+        setIssuedKey(plainKey)
+      }
       await refreshAll()
       if (plainKey) {
-        setIssuedKey(plainKey)
         toast.success('已轮换新密钥，旧密钥立即失效')
       }
     },
@@ -397,12 +604,16 @@ export function UserAccessDialog({
               )}
             </div>
             <div className='flex flex-wrap gap-1.5'>
-              {PRESET_CODEX_MODELS.map((m) => {
-                const active = parsedModels.includes(m)
+              {modelChips.map((m) => {
+                const active = parsedModels.some(
+                  (item) => item.toLowerCase() === m.toLowerCase()
+                )
                 return (
                   <button
                     key={m}
                     type='button'
+                    aria-pressed={active}
+                    title={displayNameById.get(m.toLowerCase()) || m}
                     onClick={() => toggleModelChip(m)}
                     className={cn(
                       'rounded-md border px-2 py-1 font-mono text-[11px] transition-colors',
@@ -421,10 +632,10 @@ export function UserAccessDialog({
               value={modelsText}
               onChange={(e) => setModelsText(e.target.value)}
               className='font-mono text-xs'
-              placeholder='留空表示不限；也可手动输入逗号分隔模型名，如 gpt-6.2-sol, gpt-6-luna'
+              placeholder='留空表示不限；也可手动输入逗号分隔模型名或通配符，如 gpt-6.2-sol, gpt-6*'
             />
             <p className='text-[11px] text-muted-foreground'>
-              设置后，该用户请求白名单之外的模型会被网关直接拦截并返回 403。
+              普通用户无法自行修改密钥或模型。设置白名单后，该用户仅可看到并调用名单内的模型（调用名单外模型会被网关直接拦截），客户端下载也会自动采用分配的默认模型。
             </p>
           </div>
 

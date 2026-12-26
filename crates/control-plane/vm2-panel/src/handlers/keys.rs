@@ -210,15 +210,277 @@ fn plain_api_key(rec: &Value, data: &PanelData) -> Option<String> {
     key_column_plain(rec)
 }
 
-/// Return the single server-managed key for a panel user.
-///
-/// Panel users never call the key editor. The service creates this key on user creation and
-/// reuses it when building the preconfigured Codex client package. The plaintext is only
-/// returned to the package builder and is never sent through a panel JSON response.
-pub async fn ensure_default_user_key(
+/// Optional initial policy and limits for a user's default server-managed API key
+/// (used by `POST /api/panel/users` so admins can configure models, pools, and limits upfront).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DefaultUserKeyOptions {
+    pub allowed_models: Vec<String>,
+    pub pool_binding_mode: Option<String>,
+    pub allowed_pool_ids: Vec<String>,
+    pub default_pool_id: Option<String>,
+    pub max_concurrency: Option<i64>,
+    pub rpm: Option<i64>,
+    pub tpm: Option<i64>,
+}
+
+/// Parse and validate optional default-key fields from a `POST /api/panel/users` JSON payload.
+pub fn parse_default_user_key_options(body: &Value) -> Result<DefaultUserKeyOptions, KeyError> {
+    let allowed_models = match get(body, "allowed_models") {
+        None | Some(Value::Null) => Vec::new(),
+        v => ks::normalize_key_allowed_models(v)?,
+    };
+    let pool_binding_mode = match get(body, "pool_binding_mode") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let raw = js_trim(&js_string(Some(v))).to_owned();
+            if raw.is_empty() {
+                None
+            } else {
+                let mode = ks::normalize_pool_binding_mode(Some(v), None).ok_or_else(|| {
+                    KeyError::new(
+                        "invalid_pool_binding_mode",
+                        "pool_binding_mode 只能是 strict_pool 或 legacy_scope",
+                    )
+                    .with_status(400)
+                })?;
+                Some(mode)
+            }
+        }
+    };
+    let allowed_pool_ids = match get(body, "allowed_pool_ids") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut out = Vec::new();
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err(KeyError::new(
+                        "invalid_allowed_pool_ids",
+                        "allowed_pool_ids 必须是字符串数组",
+                    )
+                    .with_status(400));
+                };
+                let trimmed = js_trim(s).to_owned();
+                if !trimmed.is_empty() && !out.contains(&trimmed) {
+                    out.push(trimmed);
+                }
+            }
+            out
+        }
+        Some(_) => {
+            return Err(KeyError::new(
+                "invalid_allowed_pool_ids",
+                "allowed_pool_ids 必须是字符串数组",
+            )
+            .with_status(400));
+        }
+    };
+    let default_pool_id = match get(body, "default_pool_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => {
+            let trimmed = js_trim(s).to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        Some(_) => {
+            return Err(KeyError::new(
+                "invalid_default_pool_id",
+                "default_pool_id 必须是字符串",
+            )
+            .with_status(400));
+        }
+    };
+    let max_concurrency = match get(body, "max_concurrency") {
+        None | Some(Value::Null) => None,
+        v => match super::jsval::is_integer(v) {
+            Some(n) if (0..=128).contains(&n) => Some(n),
+            _ => {
+                return Err(KeyError::new(
+                    "invalid_max_concurrency",
+                    "max_concurrency 须为 0–128 的整数（0 表示不限）",
+                )
+                .with_status(400));
+            }
+        },
+    };
+    let rpm_val = match get(body, "rpm") {
+        None | Some(Value::Null) => get(body, "rate_limit_rpm"),
+        v => v,
+    };
+    let rpm = match rpm_val {
+        None | Some(Value::Null) => None,
+        v => match super::jsval::is_integer(v) {
+            Some(n) if (0..=1_000_000).contains(&n) => Some(n),
+            _ => {
+                return Err(KeyError::new(
+                    "invalid_rpm",
+                    "rpm 须为 0–1000000 的整数（0 表示不限）",
+                )
+                .with_status(400));
+            }
+        },
+    };
+    let tpm = match get(body, "tpm") {
+        None | Some(Value::Null) => None,
+        v => match super::jsval::is_integer(v) {
+            Some(n) if (0..=1_000_000_000).contains(&n) => Some(n),
+            _ => {
+                return Err(KeyError::new(
+                    "invalid_tpm",
+                    "tpm 须为 0–1000000000 的整数（0 表示不限）",
+                )
+                .with_status(400));
+            }
+        },
+    };
+    Ok(DefaultUserKeyOptions {
+        allowed_models,
+        pool_binding_mode,
+        allowed_pool_ids,
+        default_pool_id,
+        max_concurrency,
+        rpm,
+        tpm,
+    })
+}
+
+fn normalize_default_user_key_binding(
+    options: &DefaultUserKeyOptions,
+    pool_exists: &dyn Fn(&str) -> bool,
+) -> Result<Option<PoolBinding>, KeyError> {
+    let mode = match options
+        .pool_binding_mode
+        .as_deref()
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => Some(
+            ks::normalize_pool_binding_mode(Some(&json!(raw)), None).ok_or_else(|| {
+                KeyError::new(
+                    "invalid_pool_binding_mode",
+                    "pool_binding_mode 只能是 strict_pool 或 legacy_scope",
+                )
+                .with_status(400)
+            })?,
+        ),
+    };
+    if mode.as_deref() == Some("legacy_scope") {
+        return Ok(None);
+    }
+    let mut allowed: Vec<String> = Vec::new();
+    for id in &options.allowed_pool_ids {
+        let trimmed = js_trim(id).to_owned();
+        if !trimmed.is_empty() && !allowed.contains(&trimmed) {
+            allowed.push(trimmed);
+        }
+    }
+    let mut default_pool_id = options
+        .default_pool_id
+        .as_deref()
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if mode.is_none() && allowed.is_empty() && default_pool_id.is_none() {
+        return Ok(None);
+    }
+    if let Some(d) = &default_pool_id {
+        if !allowed.contains(d) {
+            allowed.insert(0, d.clone());
+        }
+    }
+    if default_pool_id.is_none() && !allowed.is_empty() {
+        default_pool_id = Some(allowed[0].clone());
+    }
+    if allowed.is_empty() {
+        return Err(KeyError::new(
+            "pool_binding_required",
+            "strict_pool 模式下必须至少绑定一个分组池",
+        )
+        .with_status(400));
+    }
+    for pid in &allowed {
+        if !pool_exists(pid) {
+            return Err(
+                KeyError::new("pool_not_found", format!("分组池不存在: {pid}")).with_status(400),
+            );
+        }
+    }
+    Ok(Some(PoolBinding {
+        pool_binding_mode: "strict_pool".to_owned(),
+        default_pool_id,
+        allowed_pool_ids: allowed,
+    }))
+}
+
+/// Validate and resolve optional pool bindings for a newly provisioned default user key.
+pub async fn resolve_default_user_key_binding(
+    data: &PanelData,
+    options: &DefaultUserKeyOptions,
+) -> Result<Option<PoolBinding>, KeyError> {
+    let explicit_legacy = options
+        .pool_binding_mode
+        .as_deref()
+        .map(js_trim)
+        .is_some_and(|m| m.eq_ignore_ascii_case("legacy_scope"));
+    let has_pools = !explicit_legacy
+        && (options
+            .allowed_pool_ids
+            .iter()
+            .any(|s| !js_trim(s).is_empty())
+            || options
+                .default_pool_id
+                .as_deref()
+                .is_some_and(|s| !js_trim(s).is_empty()));
+    if !has_pools {
+        return normalize_default_user_key_binding(options, &|_| false);
+    }
+    let sched_ids: Vec<String> = data
+        .store
+        .scheduler_pools()
+        .list()
+        .await
+        .map_err(store_err)?
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    normalize_default_user_key_binding(options, &|pid| sched_ids.iter().any(|p| p == pid))
+}
+
+fn build_default_user_key_input(
+    data: &PanelData,
+    user_id: &str,
+    options: &DefaultUserKeyOptions,
+) -> Value {
+    let allowed_models = ks::parse_key_allowed_models(Some(&json!(options.allowed_models)));
+    let default_conc = {
+        let c = data.effective_default_key_concurrency();
+        if c.is_finite() && c >= 0.0 { c } else { 0.0 }
+    };
+    let max_concurrency = match options.max_concurrency {
+        Some(n) => json!(n.clamp(0, 128)),
+        None => num(default_conc),
+    };
+    let rpm = options.rpm.unwrap_or(0).clamp(0, 1_000_000);
+    let tpm = options.tpm.unwrap_or(0).clamp(0, 1_000_000_000);
+    json!({
+        "name": "default",
+        "user_id": user_id,
+        "category": "oauth",
+        "permission_tier": "platform",
+        "group_type": "all",
+        "allowed_models": allowed_models,
+        "max_concurrency": max_concurrency,
+        "default_concurrency": num(default_conc),
+        "rpm": rpm,
+        "tpm": tpm,
+    })
+}
+
+pub(crate) async fn provision_default_user_key_with_binding(
     state: &PanelState,
     data: &PanelData,
     user_id: &str,
+    options: &DefaultUserKeyOptions,
+    binding: Option<&PoolBinding>,
 ) -> Result<String, String> {
     let user_id = user_id.trim();
     if user_id.is_empty() {
@@ -248,21 +510,50 @@ pub async fn ensure_default_user_key(
             .await
             .map_err(|e| store_err(e).message)?
             .ok_or_else(|| "默认 API Key 不存在".to_owned())?;
+        data.key_list_cache.clear();
         return Ok(key);
     }
 
-    let input = json!({
-        "name": "default",
-        "user_id": user_id,
-        "category": "oauth",
-        "permission_tier": "platform",
-        "group_type": "all",
-        "max_concurrency": 20,
-    });
-    create_record(state, data, &input, None)
+    let input = build_default_user_key_input(data, user_id, options);
+    let (_, key) = create_record(state, data, &input, binding)
         .await
-        .map(|(_, key)| key)
-        .map_err(|e| e.message)
+        .map_err(|e| e.message)?;
+    data.key_list_cache.clear();
+    Ok(key)
+}
+
+/// Provision (or reuse) a user's default server-managed API key with optional initial models,
+/// scheduler pool bindings, and concurrency/rate limits.
+pub async fn provision_default_user_key_with_options(
+    state: &PanelState,
+    data: &PanelData,
+    user_id: &str,
+    options: &DefaultUserKeyOptions,
+) -> Result<String, String> {
+    let binding = resolve_default_user_key_binding(data, options)
+        .await
+        .map_err(|e| e.message)?;
+    provision_default_user_key_with_binding(state, data, user_id, options, binding.as_ref()).await
+}
+
+/// Return the single server-managed key for a panel user.
+///
+/// Panel users never call the key editor. The service creates this key on user creation and
+/// reuses it when building the preconfigured Codex client package. The plaintext is only
+/// returned to the package builder and is never sent through a panel JSON response.
+pub async fn ensure_default_user_key(
+    state: &PanelState,
+    data: &PanelData,
+    user_id: &str,
+) -> Result<String, String> {
+    provision_default_user_key_with_binding(
+        state,
+        data,
+        user_id,
+        &DefaultUserKeyOptions::default(),
+        None,
+    )
+    .await
 }
 
 fn key_column_plain(rec: &Value) -> Option<String> {
@@ -656,6 +947,15 @@ fn is_master_req(auth: &AuthContext) -> bool {
 
 fn is_delegated(auth: &AuthContext) -> bool {
     matches!(auth.kind, crate::auth::AuthKind::Integration)
+}
+
+pub(super) fn is_key_admin(auth: &AuthContext) -> bool {
+    matches!(
+        auth.kind,
+        crate::auth::AuthKind::Session
+            | crate::auth::AuthKind::Master
+            | crate::auth::AuthKind::Integration
+    ) && auth.identity().role == crate::acl::PanelRole::Admin
 }
 
 /// `panelOwnsKey(req, rec)`.
@@ -1075,8 +1375,10 @@ async fn list_keys(
         Ok(d) => d,
         Err(e) => return e.into_response(),
     };
-    list_keys_with_loader(data, &auth, &meta, |data, auth, filter_owner| async move {
-        build_key_list(&data, &auth, filter_owner.as_deref()).await
+    let state_owned = state.clone();
+    list_keys_with_loader(data, &auth, &meta, move |data, auth, filter_owner| {
+        let state = state_owned.clone();
+        async move { build_key_list(&state, &data, &auth, filter_owner.as_deref()).await }
     })
     .await
 }
@@ -1135,19 +1437,55 @@ where
     }
 }
 
+fn user_needs_default_key<'a>(
+    auth: &'a AuthContext,
+    rows: &[(ApiKeyRecord, Vec<String>)],
+) -> Option<&'a str> {
+    if auth.identity().role != crate::acl::PanelRole::User {
+        return None;
+    }
+    let uid = auth
+        .user_id
+        .as_deref()
+        .map(js_trim)
+        .filter(|s| !s.is_empty())?;
+    // Any non-deleted key (even if disabled by an admin) suppresses auto-provisioning.
+    let has_any = rows
+        .iter()
+        .any(|(r, _)| r.deleted_at.is_none() && r.user_id.as_deref().map(js_trim) == Some(uid));
+    (!has_any).then_some(uid)
+}
+
 async fn build_key_list(
+    state: &PanelState,
     data: &PanelData,
     auth: &AuthContext,
     filter_owner: Option<&str>,
 ) -> Result<Value, NoData> {
     // `liveInflightByKey` is collected before the key rows are read (panel-routes.mjs:3655).
     let live_inflight = data.key_inflight.live_inflight_by_key();
-    let rows = data
+    let mut rows = data
         .store
         .api_keys()
         .panel_keys(None)
         .await
         .map_err(|_| NoData)?;
+    if let Some(uid) = user_needs_default_key(auth, &rows) {
+        match ensure_default_user_key(state, data, uid).await {
+            Ok(_) => {
+                data.key_list_cache.clear();
+                rows = data
+                    .store
+                    .api_keys()
+                    .panel_keys(None)
+                    .await
+                    .map_err(|_| NoData)?;
+            }
+            Err(error) => {
+                tracing::warn!(user_id = %uid, %error, "failed to auto-provision default user API key");
+            }
+        }
+    }
     let mut legacy_names: Option<HashMap<String, String>> = None;
     let started = std::time::Instant::now();
     let mut legacy_wait = std::time::Duration::ZERO;
@@ -1290,6 +1628,9 @@ async fn rotate_key(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以轮换密钥");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
@@ -1326,6 +1667,7 @@ async fn rotate_key(
         Ok(None) => return not_found(),
         Err(e) => return fail(store_err(e)),
     };
+    data.key_list_cache.clear();
     let mut out = rec_json(&stored);
     if let Some(o) = out.as_object_mut() {
         o.insert("key".into(), json!(key));
@@ -1343,6 +1685,9 @@ async fn reset_quota(
     Extension(auth): Extension<AuthContext>,
     Path(id): Path<String>,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以清零密钥配额");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
@@ -1352,10 +1697,13 @@ async fn reset_quota(
         Err(r) => return *r,
     };
     match apply_update(data, &rec, &json!({ "reset_quota": true }), None).await {
-        Ok(Some(updated)) => json(
-            StatusCode::OK,
-            &json!({ "ok": true, "item": Value::Object(public_key_view(&updated, false, data)) }),
-        ),
+        Ok(Some(updated)) => {
+            data.key_list_cache.clear();
+            json(
+                StatusCode::OK,
+                &json!({ "ok": true, "item": Value::Object(public_key_view(&updated, false, data)) }),
+            )
+        }
         Ok(None) => not_found(),
         Err(e) => key_failure(e, None),
     }
@@ -1392,6 +1740,9 @@ async fn delete_key(
     Extension(meta): Extension<RequestMeta>,
     Path(id): Path<String>,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以删除密钥");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
@@ -1438,6 +1789,7 @@ async fn delete_key(
     {
         c.publish(data.store.cache().as_ref());
     }
+    data.key_list_cache.clear();
     json(StatusCode::OK, &json!({ "ok": true, "deleted": id }))
 }
 
@@ -1627,6 +1979,9 @@ async fn create_key(
     permissions: Option<Extension<crate::app::IntegrationPermissions>>,
     body: Body,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以创建密钥");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
@@ -2158,6 +2513,9 @@ async fn update_key(
     Path(id): Path<String>,
     body: Body,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以修改密钥及模型权限");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),
@@ -3524,29 +3882,30 @@ mod p0_keys_cache_tests {
                 Body::from(patch.to_string()),
             )
         };
+        db.execute("UPDATE api_keys SET user_id='u-a' WHERE id=$1", &[&id])
+            .await
+            .unwrap();
+        for patch in [json!({"name":"alice"}), json!({"platforms":["openai"]})] {
+            let (status, _, _, body) = read_res(user_patch(id, patch).await).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"]["code"], "key_manage_forbidden");
+        }
+        db.execute("UPDATE api_keys SET user_id=NULL WHERE id=$1", &[&id])
+            .await
+            .unwrap();
         db.execute(
-            "UPDATE api_keys SET user_id='u-a' WHERE id IN ($1,$2)",
-            &[&id, &default_id],
+            "UPDATE api_keys SET user_id='u-a' WHERE id=$1",
+            &[&default_id],
         )
         .await
         .unwrap();
-        let renamed = user_patch(id, json!({"name":"alice"})).await;
-        let (_, _, _, all) = read_res(user_patch(default_id, json!({"name":"all"})).await).await;
-        assert_eq!(renamed.status(), StatusCode::OK);
-        assert_eq!(all["item"]["access_mode"], "all");
-        assert_eq!(all["item"]["platforms"], json!([]));
-        let (_, _, _, renamed) = read_res(renamed).await;
-        assert_eq!(renamed["item"]["platforms"], key["platforms"]);
-        assert_eq!(renamed["item"]["allowed_pool_ids"], key["allowed_pool_ids"]);
-        assert_eq!(
-            user_patch(id, json!({"platforms":["openai"]}))
-                .await
-                .status(),
-            StatusCode::FORBIDDEN
-        );
+        let (status, _, _, body) =
+            read_res(user_patch(default_id, json!({"name":"all"})).await).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(body["error"]["code"], "key_manage_forbidden");
         db.execute(
-            "UPDATE api_keys SET user_id=NULL WHERE id IN ($1,$2)",
-            &[&id, &default_id],
+            "UPDATE api_keys SET user_id=NULL WHERE id=$1",
+            &[&default_id],
         )
         .await
         .unwrap();
@@ -3740,17 +4099,14 @@ mod p0_keys_cache_tests {
                 Body::from(input.to_string()),
             )
         };
-        assert_eq!(
-            as_user(json!({"key_id":id,"access_mode":"all"}))
-                .await
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        let (status, _, _, own) =
-            read_res(as_user(json!({"access_mode":"all","owner_id":"u-b"})).await).await;
-        assert_eq!(status, StatusCode::OK, "{own}");
-        assert!(own["account_count"].is_null(), "unknown owner role: {own}");
-        assert_eq!(own["platforms"], json!({"anthropic":null,"openai":null}));
+        for payload in [
+            json!({"key_id":id,"access_mode":"all"}),
+            json!({"access_mode":"all","owner_id":"u-b"}),
+        ] {
+            let (status, _, _, body) = read_res(as_user(payload).await).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(body["error"]["code"], "key_manage_forbidden");
+        }
         let reset = json!({"access_mode":"all","platforms":[],"allowed_pool_ids":[]});
         assert_eq!(send("PATCH", &url, reset).await.0, StatusCode::OK);
         // Fail after the key row has been written, inside the binding INSERT.
@@ -3961,6 +4317,563 @@ mod p0_keys_cache_tests {
         );
 
         if let Ok(c) = admin.get().await {
+            let _ = c
+                .batch_execute(&format!(r#"DROP SCHEMA IF EXISTS "{schema}" CASCADE"#))
+                .await;
+        }
+    }
+
+    #[test]
+    fn key_admin_role_matrix_and_auto_provision_guard() {
+        assert!(is_key_admin(&AuthContext::master()));
+        assert!(is_key_admin(&AuthContext::integration()));
+        assert!(is_key_admin(&session_auth("root", "admin", "u-admin")));
+        assert!(!is_key_admin(&session_auth("alice", "user", "u-1")));
+        assert!(!is_key_admin(&session_auth("ops", "super", "u-2")));
+        let managed = AuthContext {
+            scope: None,
+            kind: AuthKind::Managed,
+            user: None,
+            role: None,
+            user_id: None,
+            vm_create_quota: None,
+            buyer_owner: None,
+            token: String::new(),
+        };
+        assert!(!is_key_admin(&managed));
+
+        let user = session_auth("alice", "user", "u-1");
+        let empty_uid = session_auth("alice", "user", "   ");
+        let admin = session_auth("root", "admin", "u-admin");
+        let super_user = session_auth("ops", "super", "u-2");
+
+        // Zero keys -> user needs default key; admin/super/master/empty user_id do not.
+        assert_eq!(user_needs_default_key(&user, &[]), Some("u-1"));
+        assert_eq!(user_needs_default_key(&empty_uid, &[]), None);
+        assert_eq!(user_needs_default_key(&admin, &[]), None);
+        assert_eq!(user_needs_default_key(&super_user, &[]), None);
+        assert_eq!(user_needs_default_key(&AuthContext::master(), &[]), None);
+        assert_eq!(
+            user_needs_default_key(&AuthContext::integration(), &[]),
+            None
+        );
+
+        // Other user's key or soft-deleted key does not suppress auto-provisioning.
+        let other_key = ApiKeyRecord {
+            id: "k-other".into(),
+            user_id: Some("u-2".into()),
+            status: Some("active".into()),
+            deleted_at: None,
+            ..Default::default()
+        };
+        let deleted_key = ApiKeyRecord {
+            id: "k-del".into(),
+            user_id: Some("u-1".into()),
+            status: Some("disabled".into()),
+            deleted_at: Some("2026-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            user_needs_default_key(&user, &[(other_key, vec![]), (deleted_key, vec![])]),
+            Some("u-1")
+        );
+
+        // Active key suppresses auto-provisioning.
+        let active_key = ApiKeyRecord {
+            id: "k-act".into(),
+            user_id: Some("u-1".into()),
+            status: Some("active".into()),
+            deleted_at: None,
+            ..Default::default()
+        };
+        assert_eq!(user_needs_default_key(&user, &[(active_key, vec![])]), None);
+
+        // Admin-disabled non-deleted key MUST ALSO suppress auto-provisioning!
+        let disabled_key = ApiKeyRecord {
+            id: "k-dis".into(),
+            user_id: Some("u-1".into()),
+            status: Some("disabled".into()),
+            deleted_at: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            user_needs_default_key(&user, &[(disabled_key, vec![])]),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn non_admin_key_mutation_handlers_return_403_defense_in_depth() {
+        use crate::config::{Env, PanelConfig};
+        use crate::state::PanelStateBuilder;
+        use crate::store::{MemorySessions, MemorySettings, MemoryUsers};
+
+        let clock = ManualClock::new(1_760_000_000_000);
+        let data = make_panel_data(clock);
+        let state = PanelStateBuilder::new(
+            PanelConfig::from_env(Env::from_pairs([("KIN_API_KEY", "sk-test-master")])),
+            Arc::new(MemorySettings::new()),
+            Arc::new(MemoryUsers::new()),
+            Arc::new(MemorySessions::new()),
+        )
+        .data(data)
+        .build();
+
+        for actor in [
+            session_auth("alice", "user", "u-1"),
+            session_auth("ops", "super", "u-2"),
+        ] {
+            let (st, _, _, b) = read_res(
+                create_key(
+                    State(state.clone()),
+                    Extension(actor.clone()),
+                    None,
+                    Body::from(r#"{"name":"x"}"#),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以创建密钥");
+
+            let (st, _, _, b) = read_res(
+                update_key(
+                    State(state.clone()),
+                    Extension(actor.clone()),
+                    Extension(meta_with("", None)),
+                    None,
+                    Path("k-1".to_owned()),
+                    Body::from(r#"{"name":"renamed"}"#),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以修改密钥及模型权限");
+
+            let (st, _, _, b) = read_res(
+                delete_key(
+                    State(state.clone()),
+                    Extension(actor.clone()),
+                    Extension(meta_with("", None)),
+                    Path("k-1".to_owned()),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以删除密钥");
+
+            let (st, _, _, b) = read_res(
+                rotate_key(
+                    State(state.clone()),
+                    Extension(actor.clone()),
+                    Path("k-1".to_owned()),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以轮换密钥");
+
+            let (st, _, _, b) = read_res(
+                reset_quota(
+                    State(state.clone()),
+                    Extension(actor.clone()),
+                    Path("k-1".to_owned()),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以清零密钥配额");
+
+            let (st, _, _, b) = read_res(
+                resources::preview(
+                    State(state.clone()),
+                    Extension(actor),
+                    Body::from(r#"{"access_mode":"all"}"#),
+                )
+                .await,
+            )
+            .await;
+            assert_eq!(st, StatusCode::FORBIDDEN);
+            assert_eq!(b["error"]["code"], "key_manage_forbidden");
+            assert_eq!(b["error"]["message"], "仅管理员可以配置密钥范围");
+        }
+    }
+
+    #[test]
+    fn default_user_key_options_parse_validate_and_build_records() {
+        use crate::config::{Env, PanelConfig};
+        use crate::state::PanelStateBuilder;
+        use crate::store::{MemorySessions, MemorySettings, MemoryUsers};
+
+        let clock = ManualClock::new(1_760_000_000_000);
+        let mut data = make_panel_data(clock);
+        data.default_key_concurrency = 15.0;
+        let state = PanelStateBuilder::new(
+            PanelConfig::from_env(Env::from_pairs([("KIN_API_KEY", "sk-test-master")])),
+            Arc::new(MemorySettings::new()),
+            Arc::new(MemoryUsers::new()),
+            Arc::new(MemorySessions::new()),
+        )
+        .data(data.clone())
+        .build();
+
+        // 1. Empty payload keeps backward-compatible defaults.
+        let empty_opts = parse_default_user_key_options(&json!({})).expect("empty options");
+        assert_eq!(empty_opts, DefaultUserKeyOptions::default());
+        assert_eq!(
+            normalize_default_user_key_binding(&empty_opts, &|_| false).unwrap(),
+            None
+        );
+        let input_default = build_default_user_key_input(&data, "u-1", &empty_opts);
+        let (rec_default, _) = build_record(&state, &data, &input_default).unwrap();
+        assert_eq!(rec_default.user_id.as_deref(), Some("u-1"));
+        assert_eq!(rec_default.max_concurrency, Some(15));
+        assert_eq!(rec_default.rpm, Some(0));
+        assert_eq!(rec_default.tpm, Some(0));
+        assert_eq!(rec_default.allowed_models.as_deref(), Some("[]"));
+        assert_eq!(rec_default.pool_binding_mode.as_deref(), Some("legacy_scope"));
+        assert_eq!(rec_default.default_pool_id, None);
+
+        // 2. Full strict_pool options with models, limits, and fallback default_pool_id.
+        let full_opts = parse_default_user_key_options(&json!({
+            "allowed_models": [" gpt-5.4 ", "", "GPT-5.4", "claude-*"],
+            "pool_binding_mode": "strict_pool",
+            "allowed_pool_ids": ["pool-a", "pool-b", "pool-a"],
+            "max_concurrency": 8,
+            "rpm": 120,
+            "tpm": 250000
+        }))
+        .expect("full options");
+        assert_eq!(full_opts.allowed_models, vec!["gpt-5.4", "claude-*"]);
+        assert_eq!(full_opts.pool_binding_mode.as_deref(), Some("strict_pool"));
+        assert_eq!(full_opts.allowed_pool_ids, vec!["pool-a", "pool-b"]);
+        assert_eq!(full_opts.default_pool_id, None);
+        assert_eq!(full_opts.max_concurrency, Some(8));
+        assert_eq!(full_opts.rpm, Some(120));
+        assert_eq!(full_opts.tpm, Some(250_000));
+
+        let binding = normalize_default_user_key_binding(&full_opts, &|p| {
+            matches!(p, "pool-a" | "pool-b")
+        })
+        .unwrap()
+        .expect("strict_pool binding");
+        assert_eq!(binding.pool_binding_mode, "strict_pool");
+        assert_eq!(binding.default_pool_id.as_deref(), Some("pool-a"));
+        assert_eq!(binding.allowed_pool_ids, vec!["pool-a", "pool-b"]);
+
+        let input_full = build_default_user_key_input(&data, "u-2", &full_opts);
+        let (mut rec_full, _) = build_record(&state, &data, &input_full).unwrap();
+        resources::apply(&mut rec_full, &input_full, Some(&binding)).unwrap();
+        assert_eq!(rec_full.max_concurrency, Some(8));
+        assert_eq!(rec_full.rpm, Some(120));
+        assert_eq!(rec_full.tpm, Some(250_000));
+        assert_eq!(
+            rec_full.allowed_models.as_deref(),
+            Some(r#"["gpt-5.4","claude-*"]"#)
+        );
+        assert_eq!(rec_full.pool_binding_mode.as_deref(), Some("strict_pool"));
+        assert_eq!(rec_full.default_pool_id.as_deref(), Some("pool-a"));
+
+        // 3. Explicit default_pool_id respected; legacy_scope ignores stale pools.
+        let explicit_def = parse_default_user_key_options(&json!({
+            "pool_binding_mode": "strict_pool",
+            "allowed_pool_ids": ["pool-a", "pool-b"],
+            "default_pool_id": "pool-b",
+        }))
+        .unwrap();
+        let b2 = normalize_default_user_key_binding(&explicit_def, &|p| {
+            matches!(p, "pool-a" | "pool-b")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(b2.default_pool_id.as_deref(), Some("pool-b"));
+        assert_eq!(b2.allowed_pool_ids, vec!["pool-a", "pool-b"]);
+
+        let legacy_opts = parse_default_user_key_options(&json!({
+            "pool_binding_mode": "legacy_scope",
+            "allowed_pool_ids": ["pool-a"],
+        }))
+        .unwrap();
+        assert_eq!(
+            normalize_default_user_key_binding(&legacy_opts, &|_| false).unwrap(),
+            None
+        );
+
+        // 4. Validation failures.
+        assert_eq!(
+            normalize_default_user_key_binding(&full_opts, &|p| p == "pool-a")
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("pool_not_found")
+        );
+        let missing_pools = parse_default_user_key_options(&json!({
+            "pool_binding_mode": "strict_pool",
+            "allowed_pool_ids": []
+        }))
+        .unwrap();
+        assert_eq!(
+            normalize_default_user_key_binding(&missing_pools, &|_| true)
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("pool_binding_required")
+        );
+        assert_eq!(
+            parse_default_user_key_options(&json!({"pool_binding_mode": "invalid"}))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("invalid_pool_binding_mode")
+        );
+        assert_eq!(
+            parse_default_user_key_options(&json!({"allowed_models": "gpt-5.4"}))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("invalid_allowed_models")
+        );
+        assert_eq!(
+            parse_default_user_key_options(&json!({"max_concurrency": -1}))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("invalid_max_concurrency")
+        );
+        assert_eq!(
+            parse_default_user_key_options(&json!({"rpm": "bad"}))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("invalid_rpm")
+        );
+        assert_eq!(
+            parse_default_user_key_options(&json!({"tpm": -5}))
+                .unwrap_err()
+                .code
+                .as_deref(),
+            Some("invalid_tpm")
+        );
+    }
+
+    #[tokio::test]
+    async fn pg_user_create_with_key_options_and_list_keys_auto_provision() {
+        use crate::config::{Env, PanelConfig};
+        use crate::state::PanelStateBuilder;
+        use crate::store::{MemorySessions, MemorySettings, MemoryUsers};
+        use axum::body::Body;
+        use http::Request;
+        use tower::ServiceExt as _;
+
+        let Some(base_url) = gateway_store::test_pg_url() else {
+            eprintln!("skip: VM2API_TEST_PG_URL not set");
+            return;
+        };
+
+        let schema = format!(
+            "p0_user_key_opts_{}_{}",
+            std::process::id(),
+            crate::jscompat_local::now_ms() % 1_000_000
+        );
+        let admin_pool = gateway_store::build_pg_pool(&base_url, 2).expect("admin pool");
+        admin_pool
+            .get()
+            .await
+            .expect("admin conn")
+            .batch_execute(&format!(r#"CREATE SCHEMA "{schema}""#))
+            .await
+            .expect("create schema");
+        let sep = if base_url.contains('?') { '&' } else { '?' };
+        let schema_url = format!("{base_url}{sep}options=-csearch_path%3D{schema}");
+        vm2_store::migrations::apply_migrations(
+            &gateway_store::StoreConfig {
+                database_url: Some(schema_url.clone()),
+                ..Default::default()
+            },
+            &vm2_store::migrations::MigrateOptions {
+                source: vm2_store::migrations::MigrationSource::Embedded,
+                lock_scope: vm2_store::migrations::LockScope::Schema,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("migrate");
+
+        let pool = gateway_store::build_pg_pool(&schema_url, 4).expect("pool");
+        let store = vm2_store::Store::new(
+            vm2_store::pool::Db::from_pool(pool.clone()),
+            Arc::new(vm2_store::time::SystemClock),
+            vm2_store::config::CacheConfig {
+                disabled: true,
+                ..vm2_store::config::CacheConfig::from_env()
+            },
+            vm2_store::secure::SecretBox::new(None),
+        );
+        let now_iso = crate::jscompat_local::iso_from_ms(store.now_ms());
+        {
+            let c = pool.get().await.expect("seed conn");
+            c.execute(
+                "INSERT INTO scheduler_pools (
+                    id, slug, name, description, enabled, provider_scope, created_at, updated_at
+                 ) VALUES (
+                    'pool-alpha', 'pool-alpha', 'Pool Alpha', '', 1, 'mixed', $1, $1
+                 ), (
+                    'pool-beta', 'pool-beta', 'Pool Beta', '', 1, 'mixed', $1, $1
+                 )",
+                &[&now_iso],
+            )
+            .await
+            .expect("seed pools");
+        }
+
+        let config = PanelConfig::from_env(Env::from_pairs([
+            ("KIN_API_KEY", "sk-user-opts-master"),
+            ("VM2API_ADMIN_USER", "admin"),
+            ("VM2API_ADMIN_PASSWORD", "test-pass-1234"),
+        ]));
+        let panel = PanelData::new(store.clone(), Arc::new(NoSlots));
+        let state = PanelStateBuilder::new(
+            config,
+            Arc::new(MemorySettings::new()),
+            Arc::new(MemoryUsers::new()),
+            Arc::new(MemorySessions::new()),
+        )
+        .data(panel)
+        .build();
+        let app = crate::app::panel_app(state.clone());
+
+        // 1. Admin creates user with models, strict_pool, and key limits.
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/panel/users")
+            .header("authorization", "Bearer sk-user-opts-master")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "username": "alice_pool",
+                    "password": "password123",
+                    "role": "user",
+                    "allowed_models": ["gpt-5*", "claude-sonnet-4-6"],
+                    "pool_binding_mode": "strict_pool",
+                    "allowed_pool_ids": ["pool-alpha", "pool-beta"],
+                    "default_pool_id": "pool-beta",
+                    "max_concurrency": 6,
+                    "rpm": 90,
+                    "tpm": 150000
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (st, _, _, created) = read_res(app.clone().oneshot(req).await.unwrap()).await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        let alice_id = created["data"]["item"]["id"].as_str().unwrap().to_owned();
+
+        // 2. User GET /api/panel/api-keys immediately sees the provisioned key with pools/models/limits.
+        let (st_list, _, _, alice_keys) = read_res(
+            list_keys(
+                State(state.clone()),
+                Extension(session_auth("alice_pool", "user", &alice_id)),
+                Extension(meta_with("", None)),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_list, StatusCode::OK, "{alice_keys}");
+        assert_eq!(alice_keys["total"], 1);
+        let k = &alice_keys["keys"][0];
+        assert_eq!(k["allowed_models"], json!(["gpt-5*", "claude-sonnet-4-6"]));
+        assert_eq!(k["pool_binding_mode"], "strict_pool");
+        assert_eq!(k["default_pool_id"], "pool-beta");
+        let mut pools: Vec<&str> = k["allowed_pool_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        pools.sort();
+        assert_eq!(pools, vec!["pool-alpha", "pool-beta"]);
+        assert_eq!(k["max_concurrency"], 6);
+        assert_eq!(k["rpm"], 90);
+        assert_eq!(k["tpm"], 150000);
+
+        // 3. Invalid pool on POST /api/panel/users returns 400 and does NOT insert user.
+        let bad_req = Request::builder()
+            .method("POST")
+            .uri("/api/panel/users")
+            .header("authorization", "Bearer sk-user-opts-master")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({
+                    "username": "bob_badpool",
+                    "password": "password123",
+                    "role": "user",
+                    "pool_binding_mode": "strict_pool",
+                    "allowed_pool_ids": ["pool-missing"]
+                })
+                .to_string(),
+            ))
+            .unwrap();
+        let (st_bad, _, _, bad_body) = read_res(app.clone().oneshot(bad_req).await.unwrap()).await;
+        assert_eq!(st_bad, StatusCode::BAD_REQUEST, "{bad_body}");
+        assert_eq!(bad_body["error"]["code"], "pool_not_found");
+        assert!(
+            store
+                .users()
+                .get_by_username("bob_badpool")
+                .await
+                .unwrap()
+                .is_none()
+        );
+
+        // 4. Legacy user with 0 keys gets auto-provisioned on GET /api/panel/api-keys.
+        let (st_legacy, _, _, legacy_keys) = read_res(
+            list_keys(
+                State(state.clone()),
+                Extension(session_auth("legacy_u", "user", "u-legacy-0")),
+                Extension(meta_with("", None)),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_legacy, StatusCode::OK, "{legacy_keys}");
+        assert_eq!(legacy_keys["total"], 1);
+        let legacy_key_id = legacy_keys["keys"][0]["id"].as_str().unwrap().to_owned();
+
+        // 5. If admin disables that user's key, GET /api/panel/api-keys must NOT create a second key.
+        {
+            let c = pool.get().await.unwrap();
+            c.execute(
+                "UPDATE api_keys SET status = 'disabled' WHERE id = $1",
+                &[&legacy_key_id],
+            )
+            .await
+            .unwrap();
+        }
+        state.data.as_ref().unwrap().key_list_cache.clear();
+        let (st_dis, _, _, dis_keys) = read_res(
+            list_keys(
+                State(state.clone()),
+                Extension(session_auth("legacy_u", "user", "u-legacy-0")),
+                Extension(meta_with("?refresh=1", None)),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st_dis, StatusCode::OK, "{dis_keys}");
+        assert_eq!(dis_keys["total"], 1);
+        assert_eq!(dis_keys["keys"][0]["id"], legacy_key_id);
+        assert_eq!(dis_keys["keys"][0]["status"], "disabled");
+
+        if let Ok(c) = admin_pool.get().await {
             let _ = c
                 .batch_execute(&format!(r#"DROP SCHEMA IF EXISTS "{schema}" CASCADE"#))
                 .await;

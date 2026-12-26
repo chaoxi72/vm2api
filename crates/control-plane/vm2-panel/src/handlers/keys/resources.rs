@@ -456,6 +456,9 @@ pub(super) async fn preview(
     Extension(auth): Extension<AuthContext>,
     body: Body,
 ) -> Response {
+    if !is_key_admin(&auth) {
+        return forbidden("key_manage_forbidden", "仅管理员可以配置密钥范围");
+    }
     let data = match data_of(&state) {
         Ok(d) => d,
         Err(e) => return e.into_response(),

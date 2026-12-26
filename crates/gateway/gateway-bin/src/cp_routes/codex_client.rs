@@ -175,7 +175,10 @@ impl CodexClientMirror {
         let download_url = format!("{base}/downloads/codex/windows/{ARCHIVE_FILENAME}");
         let install_ps1_url = format!("{base}/downloads/codex/windows/install.ps1");
         let latest_json_url = format!("{base}/downloads/codex/windows/latest.json");
-        let install_cmd = format!("irm '{install_ps1_url}' | iex");
+        let install_ps_cmd = format!("irm '{install_ps1_url}' | iex");
+        let install_cmd_bat = format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm '{install_ps1_url}' | iex\""
+        );
 
         json!({
             "ok": true,
@@ -193,7 +196,9 @@ impl CodexClientMirror {
             "download_url": download_url,
             "install_ps1_url": install_ps1_url,
             "latest_json_url": latest_json_url,
-            "install_cmd": install_cmd,
+            "install_cmd": install_ps_cmd,
+            "install_ps_cmd": install_ps_cmd,
+            "install_cmd_bat": install_cmd_bat,
             "syncing": syncing,
             "phase": if syncing { snap.phase } else { "idle".to_owned() },
             "target_version": snap.target_version,
@@ -780,13 +785,28 @@ pub fn render_windows_install_ps1(
     preset_api_key: Option<&str>,
 ) -> String {
     let base = origin.trim_end_matches('/');
+    let trimmed_model = default_model.trim();
     let q_base = ps_single_quote(base);
-    let q_model = ps_single_quote(default_model);
+    let q_model = ps_single_quote(trimmed_model);
     let q_key = ps_single_quote(preset_api_key.unwrap_or(""));
 
-    // Prepend UTF-8 BOM so Windows PowerShell 5.1 displays Chinese output cleanly.
+    // Preserve `?model=<default_model>` in `codex-update.cmd` when non-empty so future updates
+    // keep the admin-assigned model instead of resetting to the server default.
+    // Double any `%` from URL-encoding so `cmd.exe` does not treat them as batch parameters.
+    let update_install_url = if trimmed_model.is_empty() {
+        format!("{base}/downloads/codex/windows/install.ps1")
+    } else {
+        let qs: String = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("model", trimmed_model)
+            .finish();
+        format!("{base}/downloads/codex/windows/install.ps1?{qs}")
+    };
+    let q_update_url_for_cmd = ps_single_quote(&update_install_url.replace('%', "%%"));
+
+    // Do NOT prepend UTF-8 BOM: Windows PowerShell 5.1 `irm '...' | iex` decodes
+    // `text/plain; charset=utf-8` without stripping BOM and chokes on `\u{FEFF}#Requires`.
     format!(
-        "\u{FEFF}#Requires -Version 5.1
+        "#Requires -Version 5.1
 # Codex Windows 离线安装与自动更新脚本（内网专用，零外网依赖）
 $ErrorActionPreference = 'Stop'
 
@@ -814,7 +834,7 @@ if (-not $Latest.ready) {{
 }}
 
 $TargetVer = [string]$Latest.version
-$LocalVer  = if (Test-Path $VerFile) {{ (Get-Content $VerFile -Raw).Trim() }} else {{ '' }}
+$LocalVer  = if (Test-Path $VerFile) {{ ([string](Get-Content $VerFile -Raw)).Trim() }} else {{ '' }}
 $NeedDownload = ($LocalVer -ne $TargetVer) -or (-not (Test-Path $ExePath))
 
 if (-not $NeedDownload) {{
@@ -848,15 +868,16 @@ if (-not $NeedDownload) {{
     }}
 
     Copy-Item -Path $FoundExe.FullName -Destination $ExePath -Force
-    Set-Content -Path $VerFile -Value $TargetVer -Encoding UTF8 -NoNewline
+    [System.IO.File]::WriteAllText($VerFile, $TargetVer, (New-Object System.Text.UTF8Encoding($false)))
     Remove-Item -Force $TmpZip -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
     Write-Host \"==> Codex v$TargetVer 已安装到 $ExePath\" -ForegroundColor Green
 }}
 
 # 写入便捷更新命令 codex-update.cmd，内网用户随时运行即可检查并更新
+$UpdateUrl = '{q_update_url_for_cmd}'
 $UpdateCmdPath = Join-Path $BinDir 'codex-update.cmd'
-$UpdateCmdBody = \"@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -Command `\"irm '$ServerUrl/downloads/codex/windows/install.ps1' | iex`\"`r`n\"
+$UpdateCmdBody = \"@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -Command `\"irm '$UpdateUrl' | iex`\"`r`n\"
 Set-Content -Path $UpdateCmdPath -Value $UpdateCmdBody -Encoding ASCII
 
 # 将安装目录加入当前用户 PATH
@@ -886,7 +907,7 @@ base_url = \"$ServerUrl/v1\"
 wire_api = \"responses\"
 env_key = \"OPENAI_API_KEY\"
 \"@
-Set-Content -Path $CodexCfgPath -Value $ConfigToml -Encoding UTF8
+[System.IO.File]::WriteAllText($CodexCfgPath, $ConfigToml, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host \"==> 已写入内网配置 $CodexCfgPath\" -ForegroundColor Green
 
 # 配置 API Key（支持预设参数 / 环境变量 / 交互式粘贴）
@@ -1185,14 +1206,66 @@ mod tests {
     }
 
     #[test]
-    fn renders_offline_windows_install_ps1_with_bom_and_no_update_check() {
+    fn renders_offline_windows_install_ps1_without_bom_and_writes_bomless_utf8() {
         let ps1 = render_windows_install_ps1("http://10.0.0.5:8787", "gpt-6.2-sol", Some("sk-vm-abc"));
-        assert!(ps1.starts_with('\u{FEFF}'));
+        assert!(!ps1.starts_with('\u{FEFF}'), "install.ps1 must not start with UTF-8 BOM");
+        assert!(!ps1.contains('\u{FEFF}'), "install.ps1 must not contain UTF-8 BOM");
+        assert!(ps1.starts_with("#Requires -Version 5.1"));
         assert!(ps1.contains("http://10.0.0.5:8787"));
         assert!(ps1.contains("check_for_update_on_startup = false"));
         assert!(ps1.contains("codex-update.cmd"));
         assert!(ps1.contains("Get-FileHash -Path $TmpZip -Algorithm SHA256"));
         assert!(ps1.contains("sk-vm-abc"));
+
+        // Windows PowerShell 5.1 `Set-Content -Encoding UTF8` writes a BOM that breaks Rust's toml parser.
+        assert!(!ps1.contains("-Encoding UTF8"));
+        assert!(ps1.contains(
+            "[System.IO.File]::WriteAllText($CodexCfgPath, $ConfigToml, (New-Object System.Text.UTF8Encoding($false)))"
+        ));
+        assert!(ps1.contains(
+            "[System.IO.File]::WriteAllText($VerFile, $TargetVer, (New-Object System.Text.UTF8Encoding($false)))"
+        ));
+    }
+
+    #[test]
+    fn codex_update_cmd_preserves_assigned_model_and_handles_empty_model() {
+        let with_model =
+            render_windows_install_ps1("http://10.0.0.5:8787/", "gpt-6-luna", None);
+        assert!(with_model.contains(
+            "$UpdateUrl = 'http://10.0.0.5:8787/downloads/codex/windows/install.ps1?model=gpt-6-luna'"
+        ));
+        assert!(with_model.contains("irm '$UpdateUrl' | iex"));
+
+        let with_special =
+            render_windows_install_ps1("http://10.0.0.5:8787", "org/model 1", None);
+        assert!(with_special.contains(
+            "$UpdateUrl = 'http://10.0.0.5:8787/downloads/codex/windows/install.ps1?model=org%%2Fmodel+1'"
+        ));
+
+        let without_model = render_windows_install_ps1("http://10.0.0.5:8787", "   ", None);
+        assert!(without_model.contains(
+            "$UpdateUrl = 'http://10.0.0.5:8787/downloads/codex/windows/install.ps1'"
+        ));
+        assert!(!without_model.contains("install.ps1?model="));
+    }
+
+    #[test]
+    fn status_json_includes_powershell_and_cmd_install_commands() {
+        let root = std::env::temp_dir().join(format!(
+            "codex-client-status-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let mirror = CodexClientMirror::new(&root);
+
+        let payload = mirror.status_json("http://10.0.0.5:8787/");
+        let expected_ps = "irm 'http://10.0.0.5:8787/downloads/codex/windows/install.ps1' | iex";
+        let expected_cmd = "powershell -NoProfile -ExecutionPolicy Bypass -Command \"irm 'http://10.0.0.5:8787/downloads/codex/windows/install.ps1' | iex\"";
+
+        assert_eq!(payload["install_ps1_url"], "http://10.0.0.5:8787/downloads/codex/windows/install.ps1");
+        assert_eq!(payload["install_cmd"], expected_ps);
+        assert_eq!(payload["install_ps_cmd"], expected_ps);
+        assert_eq!(payload["install_cmd_bat"], expected_cmd);
     }
 
     #[tokio::test]

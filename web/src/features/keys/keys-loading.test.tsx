@@ -195,16 +195,21 @@ describe('keys VM list enabled guard (§4.6 ⑤)', () => {
           .map((query) => query.queryKey[1])
       ).toEqual(['api-keys', 'me'])
       const labels = keysLoadingState.buttonClicks.map((b) => b.label)
-      expect(labels).toContain('创建密钥')
+      expect(labels.includes('创建密钥')).toBe(role === 'admin')
       expect(labels.includes('创建生图密钥')).toBe(role === 'admin')
-      keysLoadingState.buttonClicks
-        .find((b) => b.label === '创建密钥')
-        ?.onClick?.()
-      expect(keysLoadingState.hooks.values[0]).toMatchObject({
-        open: true,
-        item: null,
-        image: false,
-      })
+      if (role === 'admin') {
+        keysLoadingState.buttonClicks
+          .find((b) => b.label === '创建密钥')
+          ?.onClick?.()
+        expect(keysLoadingState.hooks.values[0]).toMatchObject({
+          open: true,
+          item: null,
+          image: false,
+        })
+      } else {
+        expect(labels).not.toContain('编辑')
+        expect(keysLoadingState.hooks.values[0]).toBeNull()
+      }
     }
   })
 

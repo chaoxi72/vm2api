@@ -4,8 +4,19 @@ import { getRouteApi } from '@tanstack/react-router'
 import { VIEW_TITLES } from '@/config/nav'
 import type { PanelRole } from '@/types/panel-auth'
 import type { ApiKeyItem } from '@/types/panel-keys'
+import type { SchedulerPool } from '@/types/panel-pools'
 import type { PanelUser } from '@/types/panel-users'
-import { Copy, KeyRound, Pencil, Plus, ShieldOff, SlidersHorizontal, Trash2 } from 'lucide-react'
+import {
+  Copy,
+  KeyRound,
+  Layers,
+  Pencil,
+  Plus,
+  ShieldOff,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { api, resetUserTwoFactorRequest } from '@/lib/api'
@@ -15,6 +26,7 @@ import { consumeSubmitEnter } from '@/lib/submit-enter'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -58,10 +70,18 @@ import { PageHeader } from '@/components/page-header'
 import { TableSkeleton } from '@/components/page-skeletons'
 import { PasswordInput } from '@/components/password-input'
 import { QueryGate } from '@/components/query-gate'
+import { parseModelList } from '@/features/keys/key-payload'
 import { apiKeysQueryOptions } from '@/features/keys/queries'
+import { modelPolicyQueryOptions } from '@/features/models/queries'
+import { POOL_ROLE_LABELS } from '@/features/pools/pool-rules'
 import { schedulerPoolsQueryOptions } from '@/features/pools/queries'
 import { usersQueryOptions } from '@/features/users/queries'
-import { UserAccessDialog } from '@/features/users/user-access-dialog'
+import {
+  eligibleOpenAiPools,
+  extractModelDisplayNames,
+  resolveModelChips,
+  UserAccessDialog,
+} from '@/features/users/user-access-dialog'
 import { roleLabel, selectableRoles } from '@/features/users/role-options'
 import {
   CONCURRENCY_DEFAULT,
@@ -183,7 +203,7 @@ export function UsersPage({
       }
     }
     return map
-  }, [keysQ.data?.keys])
+  }, [keysQ.data])
   const [createOpen, setCreateOpen] = useState(false)
   const [edit, setEdit] = useState<PanelUser | null>(null)
   const [accessTarget, setAccessTarget] = useState<PanelUser | null>(null)
@@ -357,7 +377,14 @@ export function UsersPage({
                             </span>
                           )}
                         </TableCell>
-                        <TableCell data-label='允许模型'>
+                        <TableCell
+                          data-label='允许模型'
+                          title={
+                            allowedModels.length > 0
+                              ? allowedModels.join(', ')
+                              : undefined
+                          }
+                        >
                           {allowedModels.length > 0 ? (
                             <div className='flex flex-wrap gap-1'>
                               {allowedModels.slice(0, 3).map((m) => (
@@ -520,9 +547,11 @@ export function UsersPage({
         open={createOpen}
         onOpenChange={setCreateOpen}
         onDone={refresh}
+        pools={pools}
       />
       {accessTarget ? (
         <UserAccessDialog
+          key={accessTarget.id}
           open={true}
           onOpenChange={(open) => {
             if (!open) setAccessTarget(null)
@@ -627,14 +656,16 @@ export function UsersPage({
   )
 }
 
-function CreateUserDialog({
+export function CreateUserDialog({
   open,
   onOpenChange,
   onDone,
+  pools = [],
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   onDone: () => Promise<unknown>
+  pools?: readonly SchedulerPool[]
 }) {
   const openIdRef = useRef(0)
   const openRef = useRef(open)
@@ -663,10 +694,11 @@ function CreateUserDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent className='max-h-[88vh] overflow-y-auto sm:max-w-xl'>
         {open ? (
           <CreateUserForm
             pending={create.isPending}
+            pools={pools}
             onSubmit={(body) =>
               create.mutate({ body, openId: openIdRef.current })
             }
@@ -680,10 +712,12 @@ function CreateUserDialog({
 
 function CreateUserForm({
   pending,
+  pools,
   onSubmit,
   onClose,
 }: {
   pending: boolean
+  pools: readonly SchedulerPool[]
   onSubmit: (body: Record<string, unknown>) => void
   onClose: () => void
 }) {
@@ -691,6 +725,9 @@ function CreateUserForm({
   const descId = `${uid}-d`
   const usernameId = `${uid}-u`
   const userErrId = `${uid}-ue`
+  const modelsId = `${uid}-models`
+  const poolErrId = `${uid}-pe`
+  const defaultPoolSelectId = `${uid}-default-pool`
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -701,11 +738,64 @@ function CreateUserForm({
   const [quota, setQuota] = useState('0')
   const [concurrency, setConcurrency] = useState(String(CONCURRENCY_DEFAULT))
   const [enabled, setEnabled] = useState(true)
+  const [modelsText, setModelsText] = useState('')
+  const [poolScopeMode, setPoolScopeMode] = useState<'all' | 'strict_pool'>(
+    'all'
+  )
+  const [selectedPoolIds, setSelectedPoolIds] = useState<string[]>([])
+  const [defaultPoolId, setDefaultPoolId] = useState('')
+
+  const policyQ = useQuery({
+    ...modelPolicyQueryOptions('openai'),
+    enabled: role !== 'admin',
+  })
+
+  const parsedModels = useMemo(() => parseModelList(modelsText), [modelsText])
+  const modelChips = useMemo(
+    () =>
+      resolveModelChips(policyQ.isError ? undefined : policyQ.data, parsedModels),
+    [policyQ.isError, policyQ.data, parsedModels]
+  )
+  const displayNameById = useMemo(
+    () => extractModelDisplayNames(policyQ.isError ? undefined : policyQ.data),
+    [policyQ.isError, policyQ.data]
+  )
+  const eligiblePools = useMemo(() => eligibleOpenAiPools(pools), [pools])
 
   const userErr = uBlurred || submitted ? userErrText(username) : ''
   const quotaValue = parseQuota(quota)
   const quotaInvalid = (qBlurred || submitted) && quotaValue == null
   const concurrencyValue = parseConcurrency(concurrency)
+  const strictPoolMissing =
+    role !== 'admin' &&
+    poolScopeMode === 'strict_pool' &&
+    selectedPoolIds.length === 0
+  const poolErr =
+    submitted && strictPoolMissing
+      ? '选择「指定分组池」时至少勾选一个分组池'
+      : ''
+
+  function toggleModelChip(model: string) {
+    const exists = parsedModels.some(
+      (m) => m.toLowerCase() === model.toLowerCase()
+    )
+    const next = exists
+      ? parsedModels.filter((m) => m.toLowerCase() !== model.toLowerCase())
+      : [...parsedModels, model]
+    setModelsText(next.join(', '))
+  }
+
+  function togglePool(id: string) {
+    setSelectedPoolIds((prev) => {
+      const next = prev.includes(id)
+        ? prev.filter((x) => x !== id)
+        : [...prev, id]
+      if (!next.includes(defaultPoolId)) {
+        setDefaultPoolId(next[0] ?? '')
+      }
+      return next
+    })
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -720,17 +810,37 @@ function CreateUserForm({
             ? 'user-concurrency'
             : '')
     if (badId) {
-      document.getElementById(badId)?.focus()
+      if (typeof document !== 'undefined') {
+        document.getElementById(badId)?.focus()
+      }
       return
     }
-    onSubmit({
+    if (strictPoolMissing) {
+      return
+    }
+    const body: Record<string, unknown> = {
       username: username.trim(),
       password,
       role,
       enabled,
       vm_create_quota: quotaValue,
       concurrency: concurrencyValue,
-    })
+    }
+    if (role !== 'admin') {
+      const effDefault =
+        poolScopeMode === 'strict_pool'
+          ? selectedPoolIds.includes(defaultPoolId)
+            ? defaultPoolId
+            : (selectedPoolIds[0] ?? null)
+          : null
+      body.allowed_models = parsedModels
+      body.pool_binding_mode =
+        poolScopeMode === 'strict_pool' ? 'strict_pool' : 'legacy_scope'
+      body.allowed_pool_ids =
+        poolScopeMode === 'strict_pool' ? selectedPoolIds : []
+      body.default_pool_id = effDefault
+    }
+    onSubmit(body)
   }
 
   return (
@@ -787,6 +897,195 @@ function CreateUserForm({
         setConcurrency={setConcurrency}
         concurrencyInvalid={concurrencyValue == null}
       />
+      {role !== 'admin' ? (
+        <div className='space-y-4 border-t pt-4'>
+          <div className='space-y-2'>
+            <div className='flex items-center justify-between gap-2'>
+              <Label
+                htmlFor={modelsId}
+                className='flex items-center gap-1.5 text-sm font-medium'
+              >
+                <Sparkles
+                  className='size-3.5 text-muted-foreground'
+                  aria-hidden='true'
+                />
+                允许使用的模型
+              </Label>
+              {parsedModels.length > 0 ? (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='ghost'
+                  className='h-6 px-2 text-[11px]'
+                  onClick={() => setModelsText('')}
+                >
+                  清空（恢复不限）
+                </Button>
+              ) : (
+                <Badge variant='secondary' className='text-[11px] font-normal'>
+                  当前：全部模型可用
+                </Badge>
+              )}
+            </div>
+            <div className='flex flex-wrap gap-1.5'>
+              {modelChips.map((m) => {
+                const active = parsedModels.some(
+                  (item) => item.toLowerCase() === m.toLowerCase()
+                )
+                return (
+                  <button
+                    key={m}
+                    type='button'
+                    aria-pressed={active}
+                    title={displayNameById.get(m.toLowerCase()) || m}
+                    onClick={() => toggleModelChip(m)}
+                    className={cn(
+                      'rounded-md border px-2 py-1 font-mono text-[11px] transition-colors',
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                    )}
+                  >
+                    {m}
+                  </button>
+                )
+              })}
+            </div>
+            <Input
+              id={modelsId}
+              value={modelsText}
+              onChange={(e) => setModelsText(e.target.value)}
+              className='font-mono text-xs'
+              placeholder='留空表示不限；也可手动输入逗号分隔模型名或通配符，如 gpt-6.2-sol, gpt-6*'
+            />
+            <p className='text-[11px] text-muted-foreground'>
+              留空表示全部模型可用；设置后该用户仅可看到并调用名单内的模型。
+            </p>
+          </div>
+
+          <div className='space-y-2 border-t pt-4'>
+            <Label className='flex items-center gap-1.5 text-sm font-medium'>
+              <Layers
+                className='size-3.5 text-muted-foreground'
+                aria-hidden='true'
+              />
+              可用分组池
+            </Label>
+            <div className='grid grid-cols-2 gap-2'>
+              <button
+                type='button'
+                aria-pressed={poolScopeMode === 'all'}
+                onClick={() => setPoolScopeMode('all')}
+                className={cn(
+                  'rounded-md border px-3 py-2 text-left text-xs transition-colors',
+                  poolScopeMode === 'all'
+                    ? 'border-primary bg-primary/5 text-foreground'
+                    : 'border-border text-muted-foreground hover:border-primary/40'
+                )}
+              >
+                <div className='font-medium text-foreground'>全部可用账号</div>
+                <div className='mt-0.5 text-[11px]'>
+                  不限定特定分组池，走平台默认调度
+                </div>
+              </button>
+              <button
+                type='button'
+                aria-pressed={poolScopeMode === 'strict_pool'}
+                onClick={() => setPoolScopeMode('strict_pool')}
+                className={cn(
+                  'rounded-md border px-3 py-2 text-left text-xs transition-colors',
+                  poolScopeMode === 'strict_pool'
+                    ? 'border-primary bg-primary/5 text-foreground'
+                    : 'border-border text-muted-foreground hover:border-primary/40'
+                )}
+              >
+                <div className='font-medium text-foreground'>指定分组池</div>
+                <div className='mt-0.5 text-[11px]'>
+                  仅调度勾选的分组池（可单选专享池或降级池）
+                </div>
+              </button>
+            </div>
+
+            {poolScopeMode === 'strict_pool' ? (
+              <div className='space-y-2 rounded-md border bg-muted/20 p-3'>
+                {eligiblePools.length === 0 ? (
+                  <p className='text-xs text-muted-foreground'>
+                    当前还没有自建的 OpenAI
+                    分组池，请先在左侧「分组池」创建后再来绑定。
+                  </p>
+                ) : (
+                  <>
+                    <div className='max-h-36 space-y-1.5 overflow-y-auto'>
+                      {eligiblePools.map((pool) => {
+                        const checked = selectedPoolIds.includes(pool.id)
+                        return (
+                          <label
+                            key={pool.id}
+                            className='flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-background/80'
+                          >
+                            <span className='flex min-w-0 items-center gap-2'>
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={() => togglePool(pool.id)}
+                              />
+                              <span className='truncate font-medium'>
+                                {pool.name}
+                              </span>
+                            </span>
+                            <Badge
+                              variant='outline'
+                              className='shrink-0 text-[10px]'
+                            >
+                              {POOL_ROLE_LABELS[pool.pool_role]}
+                            </Badge>
+                          </label>
+                        )
+                      })}
+                    </div>
+
+                    {selectedPoolIds.length > 1 ? (
+                      <div className='space-y-1 border-t pt-2'>
+                        <Label
+                          htmlFor={defaultPoolSelectId}
+                          className='text-xs text-muted-foreground'
+                        >
+                          首选默认池（多池绑定时优先命中）
+                        </Label>
+                        <Select
+                          value={defaultPoolId || selectedPoolIds[0] || ''}
+                          onValueChange={setDefaultPoolId}
+                        >
+                          <SelectTrigger
+                            id={defaultPoolSelectId}
+                            className='h-8 text-xs'
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {eligiblePools
+                              .filter((p) => selectedPoolIds.includes(p.id))
+                              .map((p) => (
+                                <SelectItem key={p.id} value={p.id}>
+                                  {p.name}
+                                </SelectItem>
+                              ))}
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              </div>
+            ) : null}
+
+            {poolErr ? (
+              <p id={poolErrId} role='alert' className='text-xs text-destructive'>
+                {poolErr}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       <DialogFooter>
         <Button
           type='button'

@@ -47,7 +47,7 @@ const SKIP_PREFIXES: &[&str] = &[
     "/api",
     "/internal",
     "/admin",
-    "/downloads",
+    "/downloads/codex",
 ];
 const CONSOLE_ENTRIES: &[&str] = &["/cc", "/cc/", "/console", "/console/"];
 const BROTLI_MIN_BYTES: usize = 1024;
@@ -1077,5 +1077,13 @@ mod tests {
                 .as_ref(),
             tiny_raw
         );
+    }
+
+    #[test]
+    fn downloads_spa_route_is_not_skipped_while_codex_public_downloads_are() {
+        assert!(!should_skip_web_dist_path("/downloads"));
+        assert!(should_skip_web_dist_path("/downloads/codex"));
+        assert!(should_skip_web_dist_path("/downloads/codex/windows/install.ps1"));
+        assert!(should_skip_web_dist_path("/downloads/codex/windows/latest.json"));
     }
 }

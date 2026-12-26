@@ -1,7 +1,6 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import type { ApiKeyItem } from '@/types/panel-keys'
 import { Check, Copy, Gauge, Terminal } from 'lucide-react'
-import { useState } from 'react'
 import { toast } from 'sonner'
 import { copyText } from '@/lib/clipboard'
 import { fmtNum } from '@/lib/format'
@@ -74,6 +73,11 @@ export function CodexConnectCard({
       : defaultConcurrency || 0
   const maxRpm = activeKey?.rpm ?? 0
   const maxTpm = activeKey?.tpm ?? 0
+  const allowedModels = useMemo(
+    () =>
+      (activeKey?.allowed_models ?? []).map((m) => m.trim()).filter(Boolean),
+    [activeKey]
+  )
 
   return (
     <Card className='mb-4 shadow-none'>
@@ -94,11 +98,33 @@ export function CodexConnectCard({
             <Badge variant='secondary' className='font-normal'>
               TPM：{maxTpm > 0 ? `${fmtNum(maxTpm)}/分` : '不限'}
             </Badge>
+            {allowedModels.length === 0 ? (
+              <Badge variant='secondary' className='font-normal'>
+                模型：全部可用
+              </Badge>
+            ) : null}
           </div>
         </div>
+        {allowedModels.length > 0 ? (
+          <div
+            className='flex flex-wrap items-center gap-1.5 text-xs'
+            aria-label='可用模型'
+          >
+            <span className='text-muted-foreground'>可用模型：</span>
+            {allowedModels.map((model) => (
+              <Badge
+                key={model}
+                variant='outline'
+                className='font-mono text-[11px] font-normal'
+              >
+                {model}
+              </Badge>
+            ))}
+          </div>
+        ) : null}
         <CardDescription>
-          直接使用官方原版 Codex CLI（<code className='font-mono'>npm i -g @openai/codex</code>
-          ），无需魔改客户端。高负载时网关按用户公平排队并平滑限流。
+          内网环境请前往「客户端下载」页，通过 PowerShell / CMD
+          一键离线安装并自动配置官方 Codex CLI；如需手动配置，可复制下方网关地址与配置模板。高负载时网关按用户公平排队并平滑限流。
         </CardDescription>
       </CardHeader>
       <CardContent className='space-y-3 text-xs'>

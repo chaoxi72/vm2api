@@ -17,6 +17,7 @@ import { copyText } from '@/lib/clipboard'
 import { fmtNum } from '@/lib/format'
 import { sessionToken } from '@/lib/session'
 import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import {
@@ -357,7 +358,9 @@ export function KeysPage({
     try {
       const key = plaintextFromPayload(await reveal.mutateAsync(k.id))
       if (!key) {
-        toast.error('无法还原明文 · 请换新')
+        toast.error(
+          isAdmin ? '无法还原明文 · 请换新' : '无法还原明文，请联系管理员处理'
+        )
         return
       }
       if (copy && (await copyText(key))) {
@@ -382,6 +385,7 @@ export function KeysPage({
   }
 
   const openEditor = (next: Partial<Editor> = {}) => {
+    if (!isAdmin) return
     create.reset()
     edit.reset()
     setEditor((e) => ({
@@ -409,13 +413,17 @@ export function KeysPage({
     rotating: rotate.isPending && rotate.variables === k.id,
     onView: () => void openPlain(k, false),
     onCopy: () => void openPlain(k, true),
-    onRotate: (el) => askConfirm(setRotateId, k.id, el),
+    onRotate: (el) => {
+      if (!isAdmin) return
+      askConfirm(setRotateId, k.id, el)
+    },
     onEdit: () => openEditor({ item: k }),
     onStats: (el) => {
       statsReturnFocusRef.current = { el, closing: false }
       setStatsId(k.id)
     },
     onToggle: (el) => {
+      if (!isAdmin) return
       if (k.status !== 'disabled') {
         askConfirm(setDisableId, k.id, el)
         return
@@ -427,13 +435,19 @@ export function KeysPage({
         version: k.image_config_version,
       })
     },
-    onReset: (el) => askConfirm(setResetId, k.id, el),
-    onDelete: (el) => askConfirm(setDelId, k.id, el),
+    onReset: (el) => {
+      if (!isAdmin) return
+      askConfirm(setResetId, k.id, el)
+    },
+    onDelete: (el) => {
+      if (!isAdmin) return
+      askConfirm(setDelId, k.id, el)
+    },
   })
 
   const dialogs = (
     <>
-      {editor ? (
+      {isAdmin && editor ? (
         <Suspense
           fallback={
             <Dialog
@@ -479,24 +493,26 @@ export function KeysPage({
         </Suspense>
       ) : null}
       <KeyRevealDialog value={revealed} onClose={() => setRevealed(null)} />
-      <ConfirmDialog
-        open={!!disableId}
-        onOpenChange={(open) => {
-          if (!open && !toggle.isPending) setDisableId('')
-        }}
-        returnFocusRef={confirmReturnFocusRef}
-        title={`停用密钥「${keys.find((k) => k.id === disableId)?.name || disableId}」`}
-        desc='停用后使用该密钥的新请求将被拒绝。'
-        confirmText='停用密钥'
-        destructive
-        isLoading={toggle.isPending}
-        handleConfirm={() => {
-          if (disableId && !toggle.isPending) {
-            setRowFlag(setBusyIds, disableId, true)
-            toggle.mutate({ id: disableId, enable: false })
-          }
-        }}
-      />
+      {isAdmin ? (
+        <ConfirmDialog
+          open={!!disableId}
+          onOpenChange={(open) => {
+            if (!open && !toggle.isPending) setDisableId('')
+          }}
+          returnFocusRef={confirmReturnFocusRef}
+          title={`停用密钥「${keys.find((k) => k.id === disableId)?.name || disableId}」`}
+          desc='停用后使用该密钥的新请求将被拒绝。'
+          confirmText='停用密钥'
+          destructive
+          isLoading={toggle.isPending}
+          handleConfirm={() => {
+            if (disableId && !toggle.isPending) {
+              setRowFlag(setBusyIds, disableId, true)
+              toggle.mutate({ id: disableId, enable: false })
+            }
+          }}
+        />
+      ) : null}
       {statsOpened ? (
         <Suspense
           fallback={
@@ -533,66 +549,70 @@ export function KeysPage({
           />
         </Suspense>
       ) : null}
-      <ConfirmDialog
-        open={!!rotateId}
-        onOpenChange={(open) => {
-          if (!open && !rotate.isPending) setRotateId('')
-        }}
-        returnFocusRef={confirmReturnFocusRef}
-        title='换新密钥'
-        desc={`换新「${rotating?.name || rotateId}」后，旧密钥立即失效，正在使用它的客户端会收到 401。范围、额度和统计都保留。`}
-        confirmText='换新密钥'
-        cancelBtnText='取消'
-        isLoading={rotate.isPending}
-        handleConfirm={() => {
-          if (rotateId && !rotate.isPending) {
-            setRowFlag(setBusyIds, rotateId, true)
-            rotate.mutate(rotateId)
-          }
-        }}
-      />
-      <ConfirmDialog
-        open={!!resetId}
-        onOpenChange={(open) => {
-          if (!open && !resetQuota.isPending) setResetId('')
-        }}
-        returnFocusRef={confirmReturnFocusRef}
-        title='清零密钥配额'
-        desc={
-          resetId
-            ? `将清零密钥「${resetting?.name || resetId}」的已用请求数与已用额度统计，操作不可撤销；此前额度耗尽的密钥可能恢复可用。`
-            : ''
-        }
-        confirmText='清零配额'
-        cancelBtnText='取消'
-        destructive
-        isLoading={resetQuota.isPending}
-        handleConfirm={() => {
-          if (resetId && !resetQuota.isPending) {
-            setRowFlag(setBusyIds, resetId, true)
-            resetQuota.mutate(resetId)
-          }
-        }}
-      />
-      <ConfirmDialog
-        open={!!delId}
-        onOpenChange={(open) => {
-          if (!open && !remove.isPending) setDelId('')
-        }}
-        returnFocusRef={confirmReturnFocusRef}
-        title='删除密钥'
-        desc='删除后立即失效，客户端再用该 key 将收到 401。'
-        confirmText='删除密钥'
-        cancelBtnText='取消'
-        destructive
-        isLoading={remove.isPending}
-        handleConfirm={() => {
-          if (delId && !remove.isPending) {
-            setRowFlag(setBusyIds, delId, true)
-            remove.mutate(delId)
-          }
-        }}
-      />
+      {isAdmin ? (
+        <>
+          <ConfirmDialog
+            open={!!rotateId}
+            onOpenChange={(open) => {
+              if (!open && !rotate.isPending) setRotateId('')
+            }}
+            returnFocusRef={confirmReturnFocusRef}
+            title='换新密钥'
+            desc={`换新「${rotating?.name || rotateId}」后，旧密钥立即失效，正在使用它的客户端会收到 401。范围、额度和统计都保留。`}
+            confirmText='换新密钥'
+            cancelBtnText='取消'
+            isLoading={rotate.isPending}
+            handleConfirm={() => {
+              if (rotateId && !rotate.isPending) {
+                setRowFlag(setBusyIds, rotateId, true)
+                rotate.mutate(rotateId)
+              }
+            }}
+          />
+          <ConfirmDialog
+            open={!!resetId}
+            onOpenChange={(open) => {
+              if (!open && !resetQuota.isPending) setResetId('')
+            }}
+            returnFocusRef={confirmReturnFocusRef}
+            title='清零密钥配额'
+            desc={
+              resetId
+                ? `将清零密钥「${resetting?.name || resetId}」的已用请求数与已用额度统计，操作不可撤销；此前额度耗尽的密钥可能恢复可用。`
+                : ''
+            }
+            confirmText='清零配额'
+            cancelBtnText='取消'
+            destructive
+            isLoading={resetQuota.isPending}
+            handleConfirm={() => {
+              if (resetId && !resetQuota.isPending) {
+                setRowFlag(setBusyIds, resetId, true)
+                resetQuota.mutate(resetId)
+              }
+            }}
+          />
+          <ConfirmDialog
+            open={!!delId}
+            onOpenChange={(open) => {
+              if (!open && !remove.isPending) setDelId('')
+            }}
+            returnFocusRef={confirmReturnFocusRef}
+            title='删除密钥'
+            desc='删除后立即失效，客户端再用该 key 将收到 401。'
+            confirmText='删除密钥'
+            cancelBtnText='取消'
+            destructive
+            isLoading={remove.isPending}
+            handleConfirm={() => {
+              if (delId && !remove.isPending) {
+                setRowFlag(setBusyIds, delId, true)
+                remove.mutate(delId)
+              }
+            }}
+          />
+        </>
+      ) : null}
     </>
   )
 
@@ -621,10 +641,14 @@ export function KeysPage({
   return (
     <PageHeader
       title={VIEW_TITLES.keys}
-      description='发给客户端的 sk-vm- 密钥。请求走这张密钥，不要把主控密钥写进环境变量。'
+      description={
+        isAdmin
+          ? '发给客户端的 sk-vm- 密钥。请求走这张密钥，不要把主控密钥写进环境变量。'
+          : '由管理员默认分配的专属 API Key 与可用模型配额（仅支持查看与复制，如需调整权限或模型请联系管理员）。'
+      }
       extra={
-        <>
-          {isAdmin ? (
+        isAdmin ? (
+          <>
             <Button
               variant='outline'
               onClick={() => openEditor({ image: true })}
@@ -632,12 +656,12 @@ export function KeysPage({
               <RowIcon d={ICON.image} className='size-4' />
               创建生图密钥
             </Button>
-          ) : null}
-          <Button onClick={() => openEditor()}>
-            <Plus aria-hidden='true' />
-            创建密钥
-          </Button>
-        </>
+            <Button onClick={() => openEditor()}>
+              <Plus aria-hidden='true' />
+              创建密钥
+            </Button>
+          </>
+        ) : undefined
       }
     >
       <CodexConnectCard
@@ -651,11 +675,15 @@ export function KeysPage({
         skeleton={<TableSkeleton rows={8} columns={6} />}
       >
         {keys.length === 0 ? (
-          <EmptyState
-            reason='还没有密钥。客户端用密钥调用本项目的模型，填个名称就能创建。'
-            actionLabel='创建密钥'
-            onAction={() => openEditor()}
-          />
+          isAdmin ? (
+            <EmptyState
+              reason='还没有密钥。客户端用密钥调用本项目的模型，填个名称就能创建。'
+              actionLabel='创建密钥'
+              onAction={() => openEditor()}
+            />
+          ) : (
+            <EmptyState reason='管理员尚未为你分配默认密钥，请联系管理员处理。' />
+          )
         ) : (
           <>
             <div className='mb-3 flex gap-2'>
@@ -762,6 +790,11 @@ function KeyRow({
   const conc = Number(item.max_concurrency || 0)
   const rpm = Number(item.rpm || 0)
   const models = keyModelsText(item)
+  const allowedModels = (item.allowed_models ?? [])
+    .map((m) => m.trim())
+    .filter(Boolean)
+  const visibleModels = allowedModels.slice(0, 8)
+  const hiddenModelsCount = allowedModels.length - visibleModels.length
   const keyLabel = item.name || item.id
   const cell = 'max-md:block max-md:p-0'
   return (
@@ -784,6 +817,32 @@ function KeyRow({
         )}
       >
         <ScopeTags item={item} isAdmin={isAdmin} />
+        {allowedModels.length > 0 ? (
+          <div
+            className='mt-1.5 flex flex-wrap items-center gap-1'
+            title={allowedModels.join('\n')}
+          >
+            <span className='text-xs text-muted-foreground'>允许使用的模型：</span>
+            {visibleModels.map((model) => (
+              <Badge
+                key={model}
+                variant='secondary'
+                className='font-mono text-[11px] font-normal'
+              >
+                {model}
+              </Badge>
+            ))}
+            {hiddenModelsCount > 0 ? (
+              <Badge
+                variant='outline'
+                className='text-[11px] font-normal'
+                title={allowedModels.slice(8).join('\n')}
+              >
+                +{hiddenModelsCount}
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
         <div
           className='mt-1 text-xs text-muted-foreground'
           title={models.title}
@@ -791,7 +850,9 @@ function KeyRow({
           {[
             conc ? `${conc} 并发` : '并发不限',
             rpm ? `RPM ${rpm}` : 'RPM 不限',
-            item.key_mode === 'image_only' ? '' : models.text,
+            item.key_mode === 'image_only' || allowedModels.length > 0
+              ? ''
+              : models.text,
           ]
             .filter(Boolean)
             .join(' · ')}
@@ -829,7 +890,7 @@ function KeyRow({
           'text-right max-md:order-3 max-md:col-span-2 max-md:border-t max-md:pt-2'
         )}
       >
-        <div className='inline-flex items-center justify-end gap-1'>
+        <div className='inline-flex flex-wrap items-center justify-end gap-1'>
           {item.revealable ? (
             <Button
               size='sm'
@@ -842,7 +903,7 @@ function KeyRow({
               <Copy className='size-3.5' aria-hidden='true' />
               复制
             </Button>
-          ) : (
+          ) : isAdmin ? (
             <Button
               size='sm'
               variant='ghost'
@@ -854,93 +915,121 @@ function KeyRow({
               <RefreshCw className='size-3.5' aria-hidden='true' />
               换新
             </Button>
-          )}
-          <Button
-            size='sm'
-            variant='ghost'
-            aria-label={`编辑密钥 ${keyLabel}`}
-            disabled={busy}
-            onClick={onEdit}
-          >
-            <RowIcon d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z' />
-            编辑
-          </Button>
-          <DropdownMenu>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenuTrigger asChild>
-                  <Button
-                    ref={moreRef}
-                    size='icon'
-                    variant='ghost'
-                    className='size-8'
-                    aria-label={`更多操作 ${keyLabel}`}
+          ) : null}
+          {!isAdmin && item.revealable ? (
+            <Button
+              size='sm'
+              variant='ghost'
+              aria-label={`查看密钥 ${keyLabel}`}
+              disabled={busy}
+              onClick={onView}
+            >
+              <Eye className='size-3.5' aria-hidden='true' />
+              查看密钥
+            </Button>
+          ) : null}
+          {!isAdmin ? (
+            <Button
+              size='sm'
+              variant='ghost'
+              aria-label={`查看统计 ${keyLabel}`}
+              disabled={busy}
+              onClick={(e) => onStats(e.currentTarget)}
+            >
+              <BarChart3 className='size-3.5' aria-hidden='true' />
+              统计
+            </Button>
+          ) : null}
+          {isAdmin ? (
+            <>
+              <Button
+                size='sm'
+                variant='ghost'
+                aria-label={`编辑密钥 ${keyLabel}`}
+                disabled={busy}
+                onClick={onEdit}
+              >
+                <RowIcon d='M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z' />
+                编辑
+              </Button>
+              <DropdownMenu>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        ref={moreRef}
+                        size='icon'
+                        variant='ghost'
+                        className='size-8'
+                        aria-label={`更多操作 ${keyLabel}`}
+                        disabled={busy}
+                      >
+                        <RowIcon d='M5 12h.01M12 12h.01M19 12h.01' />
+                      </Button>
+                    </DropdownMenuTrigger>
+                  </TooltipTrigger>
+                  <TooltipContent>更多操作</TooltipContent>
+                </Tooltip>
+                <DropdownMenuContent align='end'>
+                  {item.revealable ? (
+                    <DropdownMenuItem
+                      aria-label={`查看密钥 ${keyLabel}`}
+                      disabled={busy}
+                      onSelect={onView}
+                    >
+                      <Eye aria-hidden='true' />
+                      查看密钥
+                    </DropdownMenuItem>
+                  ) : null}
+                  {item.revealable ? (
+                    <DropdownMenuItem
+                      aria-label={`换新密钥 ${keyLabel}`}
+                      disabled={busy}
+                      onSelect={() => onRotate(moreRef.current)}
+                    >
+                      <RefreshCw aria-hidden='true' />
+                      换新密钥
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuItem
+                    aria-label={`查看统计 ${keyLabel}`}
                     disabled={busy}
+                    onSelect={() => onStats(moreRef.current)}
                   >
-                    <RowIcon d='M5 12h.01M12 12h.01M19 12h.01' />
-                  </Button>
-                </DropdownMenuTrigger>
-              </TooltipTrigger>
-              <TooltipContent>更多操作</TooltipContent>
-            </Tooltip>
-            <DropdownMenuContent align='end'>
-              {item.revealable ? (
-                <DropdownMenuItem
-                  aria-label={`查看密钥 ${keyLabel}`}
-                  disabled={busy}
-                  onSelect={onView}
-                >
-                  <Eye aria-hidden='true' />
-                  查看密钥
-                </DropdownMenuItem>
-              ) : null}
-              {item.revealable ? (
-                <DropdownMenuItem
-                  aria-label={`换新密钥 ${keyLabel}`}
-                  disabled={busy}
-                  onSelect={() => onRotate(moreRef.current)}
-                >
-                  <RefreshCw aria-hidden='true' />
-                  换新密钥
-                </DropdownMenuItem>
-              ) : null}
-              <DropdownMenuItem
-                aria-label={`查看统计 ${keyLabel}`}
-                disabled={busy}
-                onSelect={() => onStats(moreRef.current)}
-              >
-                <BarChart3 aria-hidden='true' />
-                统计
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                aria-label={`${active ? '停用' : '启用'}密钥 ${keyLabel}`}
-                disabled={busy}
-                onSelect={() => onToggle(moreRef.current)}
-              >
-                <RowIcon d='M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04' />
-                {active ? '停用' : '启用'}
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem
-                variant='destructive'
-                aria-label={`清零密钥 ${keyLabel} 配额`}
-                disabled={busy}
-                onSelect={() => onReset(moreRef.current)}
-              >
-                <RotateCcw aria-hidden='true' />
-                清零配额
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                variant='destructive'
-                aria-label={`删除密钥 ${keyLabel}`}
-                disabled={busy}
-                onSelect={() => onDelete(moreRef.current)}
-              >
-                <Trash2 aria-hidden='true' />
-                删除密钥
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                    <BarChart3 aria-hidden='true' />
+                    统计
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    aria-label={`${active ? '停用' : '启用'}密钥 ${keyLabel}`}
+                    disabled={busy}
+                    onSelect={() => onToggle(moreRef.current)}
+                  >
+                    <RowIcon d='M12 2v10M18.4 6.6a9 9 0 1 1-12.77.04' />
+                    {active ? '停用' : '启用'}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    variant='destructive'
+                    aria-label={`清零密钥 ${keyLabel} 配额`}
+                    disabled={busy}
+                    onSelect={() => onReset(moreRef.current)}
+                  >
+                    <RotateCcw aria-hidden='true' />
+                    清零配额
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    variant='destructive'
+                    aria-label={`删除密钥 ${keyLabel}`}
+                    disabled={busy}
+                    onSelect={() => onDelete(moreRef.current)}
+                  >
+                    <Trash2 aria-hidden='true' />
+                    删除密钥
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </>
+          ) : null}
         </div>
       </TableCell>
     </TableRow>

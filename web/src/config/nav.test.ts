@@ -157,6 +157,7 @@ describe('pages each role can open', () => {
       '/account',
       '/cluster',
       '/crag-subscription',
+      '/downloads',
       '/lifecycles',
       '/logs',
       '/more',
@@ -173,6 +174,7 @@ describe('pages each role can open', () => {
     expect(openPages(ROLE_VIEWS.user)).toEqual([
       '/',
       '/account',
+      '/downloads',
       '/keys',
       '/logs',
       '/more',
@@ -194,7 +196,7 @@ describe('pages each role can open', () => {
 
   it('treats a missing view list as unrestricted and an empty one as none', () => {
     expect(openPages(null)).toEqual(PAGE_PATHS)
-    expect(openPages([])).toEqual(['/', '/account', '/more'])
+    expect(openPages([])).toEqual(['/', '/account', '/downloads', '/more'])
     expect(hasPanelView(['/keys'], 'keys')).toBe(true)
   })
 })

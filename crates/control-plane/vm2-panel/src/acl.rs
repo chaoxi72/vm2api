@@ -2,7 +2,7 @@
 //!
 //! * `admin` — full console + user management
 //! * `super` — overview / cluster / logs / statistics + VM page (schedule only)
-//! * `user`  — tenant: self-service API key & quota (`keys`) / logs / statistics
+//! * `user`  — tenant: read/reveal own default API key (`keys`) / logs / statistics
 //!
 //! Equivalence: `tests/acl_golden.rs` replays Node's `authorizePanelRoute` over every inventory
 //! endpoint (plus edge paths) x methods x roles.
@@ -56,7 +56,7 @@ const SUPER_VIEWS: &[&str] = &[
     "lifecycles",
 ];
 
-const USER_CAPS: &[&str] = &["panel.read", "keys.write"];
+const USER_CAPS: &[&str] = &["panel.read"];
 const SUPER_CAPS: &[&str] = &["panel.read", "vm.read", "vm.schedule"];
 const ADMIN_CAPS: &[&str] = &["*"];
 
@@ -234,9 +234,6 @@ static RE_VM_PATH: LazyLock<Regex> =
 static RE_KEY_ONE: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+$"));
 static RE_KEY_REVEAL: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/reveal$"));
 static RE_KEY_STATS: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/stats$"));
-static RE_KEY_RESET_QUOTA: LazyLock<Regex> =
-    LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/reset-quota$"));
-static RE_KEY_ROTATE: LazyLock<Regex> = LazyLock::new(|| re(r"^/api/panel/api-keys/[^/]+/rotate$"));
 static RE_GEMINI_AUTO_STOP_CANCEL: LazyLock<Regex> =
     LazyLock::new(|| re(r"^/api/panel/gemini/environments/[^/]+/auto-stop/cancel$"));
 static RE_MIGRATION: LazyLock<Regex> =
@@ -360,25 +357,18 @@ fn user_proxy_path_allowed() -> bool {
 
 fn user_key_path_allowed(method: &str, path: &str) -> bool {
     if path == "/api/panel/api-keys" {
-        return method == "GET" || method == "POST";
+        return method == "GET";
     }
     if path == crate::mutation::KEY_SCOPE_PREVIEW {
-        return method == "POST";
+        return false;
     }
     if RE_KEY_ONE.is_match(path) {
-        return method == "GET" || method == "PATCH" || method == "DELETE";
+        return method == "GET";
     }
     if RE_KEY_REVEAL.is_match(path) && method == "POST" {
         return true;
     }
     if RE_KEY_STATS.is_match(path) && method == "GET" {
-        return true;
-    }
-    if RE_KEY_RESET_QUOTA.is_match(path) && method == "POST" {
-        return true;
-    }
-    // The handler already 404s keys the tenant does not own (denyIfUserMissesKey).
-    if RE_KEY_ROTATE.is_match(path) && method == "POST" {
         return true;
     }
     false
@@ -605,10 +595,35 @@ mod tests {
         assert!(can_view_page(PanelRole::User, "keys"));
         assert!(can_view_page(PanelRole::User, "statistics"));
         assert!(can_view_page(PanelRole::User, "logs"));
-        // Users manage their own key and cannot create slots directly.
-        assert!(allowed("GET", "/api/panel/api-keys", "user"));
-        assert!(allowed("POST", "/api/panel/api-keys/k1/reveal", "user"));
-        assert!(allowed("POST", "/api/panel/api-keys/k1/rotate", "user"));
+        // Normal users only have read/reveal access to their server-managed default key;
+        // all key mutations and slot creation remain admin-only.
+        assert_eq!(capabilities_for_role(PanelRole::User), &["panel.read"]);
+        assert!(has_capability(PanelRole::User, "panel.read"));
+        assert!(!has_capability(PanelRole::User, "keys.write"));
+        assert!(has_capability(PanelRole::Admin, "keys.write"));
+
+        for (m, p) in [
+            ("GET", "/api/panel/api-keys"),
+            ("GET", "/api/panel/api-keys/k1"),
+            ("GET", "/api/panel/api-keys/k1/stats"),
+            ("POST", "/api/panel/api-keys/k1/reveal"),
+        ] {
+            assert!(allowed(m, p, "user"), "user should be allowed {m} {p}");
+            assert!(allowed(m, p, "admin"), "admin should be allowed {m} {p}");
+        }
+        for (m, p) in [
+            ("POST", "/api/panel/api-keys"),
+            ("PATCH", "/api/panel/api-keys/k1"),
+            ("DELETE", "/api/panel/api-keys/k1"),
+            ("POST", "/api/panel/api-keys/k1/rotate"),
+            ("POST", "/api/panel/api-keys/k1/reset-quota"),
+            ("POST", crate::mutation::KEY_SCOPE_PREVIEW),
+            ("GET", crate::mutation::KEY_SCOPE_PREVIEW),
+        ] {
+            assert!(!allowed(m, p, "user"), "user must be denied {m} {p}");
+            assert!(allowed(m, p, "admin"), "admin must be allowed {m} {p}");
+            assert!(!allowed(m, p, "super"), "super must be denied {m} {p}");
+        }
         assert!(!allowed("GET", "/api/panel/vms/create-options", "user"));
         assert!(!allowed("POST", "/api/panel/vms/create", "user"));
         assert!(!allowed("GET", "/api/panel/vms/create-options", "super"));

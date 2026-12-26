@@ -81,7 +81,7 @@ vi.mock('@tanstack/react-query', async (importOriginal) => {
       const key = opts.queryKey
       if (key[0] === 'panel' && key[1] === 'me') {
         return {
-          data: { role: 'user', user: 'alice', views: ['keys'] },
+          data: { role: 'admin', user: 'alice', views: ['keys'] },
           isLoading: false,
           error: null,
         }

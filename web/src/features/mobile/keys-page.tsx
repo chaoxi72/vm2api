@@ -16,6 +16,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { fmtNum, fmtUsd } from '@/lib/format'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -86,6 +87,9 @@ function KeyRow({
 }) {
   const used = keyQuotaPct(item)
   const left = used == null ? null : 100 - used
+  const allowedModels = (item.allowed_models ?? [])
+    .map((m) => m.trim())
+    .filter(Boolean)
   return (
     <li>
       <button
@@ -102,6 +106,20 @@ function KeyRow({
           <ScopeTags item={item} isAdmin={isAdmin} />
           <span className='flex-none'>{expiry(item)}</span>
         </span>
+        {allowedModels.length > 0 ? (
+          <span className='flex-wrap gap-1 text-xs text-muted-foreground'>
+            <span>可用模型：</span>
+            {allowedModels.map((model) => (
+              <Badge
+                key={model}
+                variant='secondary'
+                className='font-mono text-[11px] font-normal'
+              >
+                {model}
+              </Badge>
+            ))}
+          </span>
+        ) : null}
         <span className='l3'>
           {left == null ? (
             `已用 ${fmtUsd(item.quota_usd_used || 0, 2)}，不限额`
@@ -193,7 +211,7 @@ function KeySheet({
             <Copy aria-hidden />
             复制密钥
           </Button>
-        ) : (
+        ) : isAdmin ? (
           <Button
             ref={footRef}
             type='button'
@@ -204,7 +222,7 @@ function KeySheet({
             <RefreshCw aria-hidden />
             换新密钥
           </Button>
-        )
+        ) : undefined
       }
     >
       <div className='m-body'>
@@ -228,13 +246,17 @@ function KeySheet({
         <ul className='m-acts mt-3'>
           {act('查看统计', BarChart3, actions?.onStats)}
           {shown.revealable ? act('查看密钥', Eye, actions?.onView) : null}
-          {act('编辑密钥', Pencil, actions?.onEdit)}
-          {shown.revealable
-            ? act('换新密钥', RefreshCw, actions?.onRotate)
-            : null}
-          {act(active ? '停用密钥' : '启用密钥', Power, actions?.onToggle)}
-          {act('清零配额', RotateCcw, actions?.onReset, true)}
-          {act('删除密钥', Trash2, actions?.onDelete, true)}
+          {isAdmin ? (
+            <>
+              {act('编辑密钥', Pencil, actions?.onEdit)}
+              {shown.revealable
+                ? act('换新密钥', RefreshCw, actions?.onRotate)
+                : null}
+              {act(active ? '停用密钥' : '启用密钥', Power, actions?.onToggle)}
+              {act('清零配额', RotateCcw, actions?.onReset, true)}
+              {act('删除密钥', Trash2, actions?.onDelete, true)}
+            </>
+          ) : null}
         </ul>
       </div>
     </BottomSheet>
@@ -264,12 +286,12 @@ export function MobileKeys({
   return (
     <Main fluid className='vm-ed ve-page m-page m-keys grow'>
       <h1 className='sr-only'>密钥</h1>
-      <HeaderActions>
-        <button type='button' className='m-act main' onClick={() => onCreate()}>
-          <Plus aria-hidden />
-          创建密钥
-        </button>
-        {isAdmin ? (
+      {isAdmin ? (
+        <HeaderActions>
+          <button type='button' className='m-act main' onClick={() => onCreate()}>
+            <Plus aria-hidden />
+            创建密钥
+          </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button type='button' className='m-x' aria-label='更多操作'>
@@ -286,8 +308,8 @@ export function MobileKeys({
               </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
-        ) : null}
-      </HeaderActions>
+        </HeaderActions>
+      ) : null}
       <QueryGate
         loading={loading}
         error={error}
@@ -342,7 +364,9 @@ export function MobileKeys({
             <p>
               {total
                 ? '没有符合条件的密钥。'
-                : '还没有密钥。客户端用密钥调用本项目的模型，填个名称就能创建。'}
+                : isAdmin
+                  ? '还没有密钥。客户端用密钥调用本项目的模型，填个名称就能创建。'
+                  : '管理员尚未为你分配默认密钥，请联系管理员处理。'}
             </p>
             {total ? (
               <Button
@@ -355,11 +379,11 @@ export function MobileKeys({
               >
                 清除筛选条件
               </Button>
-            ) : (
+            ) : isAdmin ? (
               <Button type='button' onClick={() => onCreate()}>
                 创建密钥
               </Button>
-            )}
+            ) : null}
           </div>
         )}
         <KeySheet
