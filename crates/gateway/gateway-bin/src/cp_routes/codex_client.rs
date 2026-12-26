@@ -815,11 +815,57 @@ $DefaultModel = '{q_model}'
 $PresetApiKey = '{q_key}'
 
 $InstallRoot  = Join-Path $env:LOCALAPPDATA 'codex'
+$AppDir       = Join-Path $InstallRoot 'current'
 $BinDir       = Join-Path $InstallRoot 'bin'
-$ExePath      = Join-Path $BinDir 'codex.exe'
 $VerFile      = Join-Path $InstallRoot 'version.txt'
+$EntryFile    = Join-Path $InstallRoot 'entrypoint.txt'
 $CodexCfgDir  = Join-Path $env:USERPROFILE '.codex'
 $CodexCfgPath = Join-Path $CodexCfgDir 'config.toml'
+
+function Resolve-CodexEntrypointRel([string]$PkgRoot) {{
+    $ManifestFile = Join-Path $PkgRoot 'codex-package.json'
+    if (Test-Path $ManifestFile) {{
+        try {{
+            $PkgJson = Get-Content -Path $ManifestFile -Raw | ConvertFrom-Json
+            $Rel = ([string]$PkgJson.entrypoint).Trim() -replace '/', '\\'
+            if ($Rel -and (Test-Path (Join-Path $PkgRoot $Rel))) {{
+                return $Rel
+            }}
+        }} catch {{
+        }}
+    }}
+    $RootPrefix = [System.IO.Path]::GetFullPath($PkgRoot).TrimEnd('\\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $Candidate = Get-ChildItem -Path $PkgRoot -Recurse -Filter 'codex*.exe' |
+        Where-Object {{
+            $_.Name -notlike 'codex-code-mode-host*' -and
+            $_.Name -notlike 'codex-exec-server*' -and
+            $_.Name -notlike 'codex-command-runner*' -and
+            $_.Name -notlike 'codex-windows-sandbox*' -and
+            $_.Name -notlike 'codex-voice-host*'
+        }} |
+        Sort-Object Length -Descending |
+        Select-Object -First 1
+    if ($Candidate) {{
+        if ($Candidate.FullName.StartsWith($RootPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {{
+            return $Candidate.FullName.Substring($RootPrefix.Length)
+        }}
+        return $Candidate.Name
+    }}
+    return ''
+}}
+
+function Test-CodexPackageComplete([string]$PkgRoot) {{
+    if (-not (Test-Path $PkgRoot)) {{ return $false }}
+    $EntryRel = Resolve-CodexEntrypointRel $PkgRoot
+    if (-not $EntryRel) {{ return $false }}
+    if (-not (Test-Path (Join-Path $PkgRoot $EntryRel))) {{ return $false }}
+    $ManifestFile = Join-Path $PkgRoot 'codex-package.json'
+    if (-not (Test-Path $ManifestFile)) {{ return $false }}
+    $HasCodeModeHost = (Test-Path (Join-Path $PkgRoot 'codex-code-mode-host.exe')) -or
+        (Test-Path (Join-Path $PkgRoot 'bin\\codex-code-mode-host.exe'))
+    if (-not $HasCodeModeHost) {{ return $false }}
+    return $true
+}}
 
 Write-Host '==> 正在从内网服务器检查 Codex Windows 客户端最新版本...' -ForegroundColor Cyan
 $Latest = Invoke-RestMethod -Uri \"$ServerUrl/downloads/codex/windows/latest.json?auto_sync=1\" -TimeoutSec 20
@@ -835,16 +881,21 @@ if (-not $Latest.ready) {{
 
 $TargetVer = [string]$Latest.version
 $LocalVer  = if (Test-Path $VerFile) {{ ([string](Get-Content $VerFile -Raw)).Trim() }} else {{ '' }}
-$NeedDownload = ($LocalVer -ne $TargetVer) -or (-not (Test-Path $ExePath))
+$HasCompletePkg = Test-CodexPackageComplete $AppDir
+$NeedDownload = ($LocalVer -ne $TargetVer) -or (-not $HasCompletePkg)
+
+New-Item -ItemType Directory -Force -Path $InstallRoot | Out-Null
+New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 if (-not $NeedDownload) {{
-    Write-Host \"==> 当前已是最新版本 v$TargetVer，跳过重复下载。\" -ForegroundColor Green
+    Write-Host \"==> 当前已是完整最新版本 v$TargetVer，跳过重复下载。\" -ForegroundColor Green
 }} else {{
-    New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
     $TmpZip = Join-Path $env:TEMP \"codex-$TargetVer-windows-x64.zip\"
-    $TmpDir = Join-Path $env:TEMP \"codex-extract-$TargetVer\"
+    $StageDir = Join-Path $InstallRoot \"staging-$TargetVer\"
+    $BackupDir = Join-Path $InstallRoot 'current.old'
     if (Test-Path $TmpZip) {{ Remove-Item -Force $TmpZip }}
-    if (Test-Path $TmpDir) {{ Remove-Item -Recurse -Force $TmpDir }}
+    if (Test-Path $StageDir) {{ Remove-Item -Recurse -Force $StageDir }}
+    if (Test-Path $BackupDir) {{ Remove-Item -Recurse -Force $BackupDir -ErrorAction SilentlyContinue }}
 
     $SizeMB = [math]::Round(($Latest.size_bytes / 1MB), 1)
     Write-Host \"==> 正在下载 Codex v$TargetVer ($SizeMB MB) ...\" -ForegroundColor Cyan
@@ -860,19 +911,84 @@ if (-not $NeedDownload) {{
         }}
     }}
 
-    Write-Host '==> 正在解压安装...' -ForegroundColor Cyan
-    Expand-Archive -Path $TmpZip -DestinationPath $TmpDir -Force
-    $FoundExe = Get-ChildItem -Path $TmpDir -Recurse -Filter 'codex*.exe' | Sort-Object Length -Descending | Select-Object -First 1
-    if (-not $FoundExe) {{
-        throw '离线压缩包内未找到 codex.exe'
+    Write-Host '==> 正在解压完整安装（含 codex-code-mode-host.exe 及全部配套组件）...' -ForegroundColor Cyan
+    $PrevProgress = $ProgressPreference
+    $ProgressPreference = 'SilentlyContinue'
+    try {{
+        Expand-Archive -Path $TmpZip -DestinationPath $StageDir -Force
+    }} finally {{
+        $ProgressPreference = $PrevProgress
     }}
 
-    Copy-Item -Path $FoundExe.FullName -Destination $ExePath -Force
-    [System.IO.File]::WriteAllText($VerFile, $TargetVer, (New-Object System.Text.UTF8Encoding($false)))
+    # 若压缩包外层包含单层包装目录且内含 codex-package.json，则提取该目录作为包根
+    $PkgSrc = $StageDir
+    if (-not (Test-Path (Join-Path $PkgSrc 'codex-package.json'))) {{
+        $TopDirs = @(Get-ChildItem -Path $StageDir -Directory)
+        $TopFiles = @(Get-ChildItem -Path $StageDir -File)
+        if ($TopDirs.Count -eq 1 -and $TopFiles.Count -eq 0) {{
+            $PkgSrc = $TopDirs[0].FullName
+        }}
+    }}
+
+    $ExtractedEntryRel = Resolve-CodexEntrypointRel $PkgSrc
+    if (-not $ExtractedEntryRel) {{
+        Remove-Item -Force $TmpZip -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue
+        throw '离线压缩包内未找到 Codex 主程序入口'
+    }}
+
+    if (Test-Path $AppDir) {{
+        try {{
+            Move-Item -Path $AppDir -Destination $BackupDir -Force
+        }} catch {{
+            throw \"无法替换旧版本目录 $AppDir，请先关闭正在运行的 codex 终端窗口后重试: $($_.Exception.Message)\"
+        }}
+    }}
+
+    try {{
+        Move-Item -Path $PkgSrc -Destination $AppDir -Force
+    }} catch {{
+        if ((Test-Path $BackupDir) -and (-not (Test-Path $AppDir))) {{
+            Move-Item -Path $BackupDir -Destination $AppDir -Force -ErrorAction SilentlyContinue
+        }}
+        throw
+    }}
+
+    if (Test-Path $StageDir) {{ Remove-Item -Recurse -Force $StageDir -ErrorAction SilentlyContinue }}
+    if (Test-Path $BackupDir) {{ Remove-Item -Recurse -Force $BackupDir -ErrorAction SilentlyContinue }}
     Remove-Item -Force $TmpZip -ErrorAction SilentlyContinue
-    Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
-    Write-Host \"==> Codex v$TargetVer 已安装到 $ExePath\" -ForegroundColor Green
+
+    [System.IO.File]::WriteAllText($VerFile, $TargetVer, (New-Object System.Text.UTF8Encoding($false)))
+    [System.IO.File]::WriteAllText($EntryFile, $ExtractedEntryRel, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host \"==> Codex v$TargetVer 完整包已安装到 $AppDir\" -ForegroundColor Green
 }}
+
+# 清理旧版脚本遗留的单文件 bin\\codex.exe（避免在 PATH 中遮蔽 codex.cmd）与 codex.ps1
+$LegacyExe = Join-Path $BinDir 'codex.exe'
+if (Test-Path $LegacyExe) {{
+    try {{
+        Remove-Item -Force $LegacyExe
+    }} catch {{
+        throw \"无法清理旧版单文件 $LegacyExe，请先关闭正在运行的 codex 窗口后重试: $($_.Exception.Message)\"
+    }}
+}}
+$LegacyPs1 = Join-Path $BinDir 'codex.ps1'
+if (Test-Path $LegacyPs1) {{
+    Remove-Item -Force $LegacyPs1 -ErrorAction SilentlyContinue
+}}
+
+# 写入 PATH 入口命令 codex.cmd，直接调用完整包内的官方入口（保留 codex-package.json、codex-code-mode-host.exe 等完整相对路径）
+$ActiveEntryRel = Resolve-CodexEntrypointRel $AppDir
+if (-not $ActiveEntryRel -and (Test-Path $EntryFile)) {{
+    $ActiveEntryRel = ([string](Get-Content $EntryFile -Raw)).Trim()
+}}
+if (-not $ActiveEntryRel) {{
+    $ActiveEntryRel = 'codex-x86_64-pc-windows-msvc.exe'
+}}
+$ActiveEntryRelWin = $ActiveEntryRel -replace '/', '\\'
+$CodexCmdPath = Join-Path $BinDir 'codex.cmd'
+$CodexCmdBody = \"@echo off`r`n`\"%~dp0..\\current\\$ActiveEntryRelWin`\" %*`r`n\"
+Set-Content -Path $CodexCmdPath -Value $CodexCmdBody -Encoding ASCII
 
 # 写入便捷更新命令 codex-update.cmd，内网用户随时运行即可检查并更新
 $UpdateUrl = '{q_update_url_for_cmd}'
@@ -926,6 +1042,7 @@ if ($ApiKey -and $ApiKey.Trim() -ne '') {{
 
 Write-Host ''
 Write-Host \"安装完成！当前版本: v$TargetVer\" -ForegroundColor Green
+Write-Host \"  安装目录: $AppDir\" -ForegroundColor Gray
 Write-Host '  1. 新开一个终端窗口后直接运行: codex' -ForegroundColor White
 Write-Host '  2. 后续升级最新版随时运行:     codex-update' -ForegroundColor White
 "
@@ -1225,6 +1342,14 @@ mod tests {
         assert!(ps1.contains(
             "[System.IO.File]::WriteAllText($VerFile, $TargetVer, (New-Object System.Text.UTF8Encoding($false)))"
         ));
+
+        // Full package layout preservation: must NOT copy only a single exe and discard companion files.
+        assert!(ps1.contains("codex-code-mode-host.exe"));
+        assert!(ps1.contains("codex-package.json"));
+        assert!(ps1.contains("Test-CodexPackageComplete"));
+        assert!(ps1.contains("Move-Item -Path $PkgSrc -Destination $AppDir -Force"));
+        assert!(ps1.contains("codex.cmd"));
+        assert!(ps1.contains("Remove-Item -Force $LegacyExe"));
     }
 
     #[test]
