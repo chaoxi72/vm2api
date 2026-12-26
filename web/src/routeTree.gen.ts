@@ -22,6 +22,7 @@ import { Route as AuthenticatedBillingRouteImport } from './routes/_authenticate
 import { Route as AuthenticatedClusterRouteImport } from './routes/_authenticated/cluster'
 import { Route as AuthenticatedCragSubscriptionRouteImport } from './routes/_authenticated/crag-subscription'
 import { Route as AuthenticatedDatabaseRouteImport } from './routes/_authenticated/database'
+import { Route as AuthenticatedDownloadsRouteImport } from './routes/_authenticated/downloads'
 import { Route as AuthenticatedImportRouteImport } from './routes/_authenticated/import'
 import { Route as AuthenticatedKeysRouteImport } from './routes/_authenticated/keys'
 import { Route as AuthenticatedLifecyclesRouteImport } from './routes/_authenticated/lifecycles'
@@ -109,6 +110,11 @@ const AuthenticatedCragSubscriptionRoute =
 const AuthenticatedDatabaseRoute = AuthenticatedDatabaseRouteImport.update({
   id: '/database',
   path: '/database',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedDownloadsRoute = AuthenticatedDownloadsRouteImport.update({
+  id: '/downloads',
+  path: '/downloads',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedImportRoute = AuthenticatedImportRouteImport.update({
@@ -243,6 +249,7 @@ export interface FileRoutesByFullPath {
   '/cluster': typeof AuthenticatedClusterRoute
   '/crag-subscription': typeof AuthenticatedCragSubscriptionRoute
   '/database': typeof AuthenticatedDatabaseRoute
+  '/downloads': typeof AuthenticatedDownloadsRoute
   '/import': typeof AuthenticatedImportRoute
   '/keys': typeof AuthenticatedKeysRoute
   '/lifecycles': typeof AuthenticatedLifecyclesRoute
@@ -279,6 +286,7 @@ export interface FileRoutesByTo {
   '/cluster': typeof AuthenticatedClusterRoute
   '/crag-subscription': typeof AuthenticatedCragSubscriptionRoute
   '/database': typeof AuthenticatedDatabaseRoute
+  '/downloads': typeof AuthenticatedDownloadsRoute
   '/import': typeof AuthenticatedImportRoute
   '/keys': typeof AuthenticatedKeysRoute
   '/lifecycles': typeof AuthenticatedLifecyclesRoute
@@ -318,6 +326,7 @@ export interface FileRoutesById {
   '/_authenticated/cluster': typeof AuthenticatedClusterRoute
   '/_authenticated/crag-subscription': typeof AuthenticatedCragSubscriptionRoute
   '/_authenticated/database': typeof AuthenticatedDatabaseRoute
+  '/_authenticated/downloads': typeof AuthenticatedDownloadsRoute
   '/_authenticated/import': typeof AuthenticatedImportRoute
   '/_authenticated/keys': typeof AuthenticatedKeysRoute
   '/_authenticated/lifecycles': typeof AuthenticatedLifecyclesRoute
@@ -358,6 +367,7 @@ export interface FileRouteTypes {
     | '/cluster'
     | '/crag-subscription'
     | '/database'
+    | '/downloads'
     | '/import'
     | '/keys'
     | '/lifecycles'
@@ -394,6 +404,7 @@ export interface FileRouteTypes {
     | '/cluster'
     | '/crag-subscription'
     | '/database'
+    | '/downloads'
     | '/import'
     | '/keys'
     | '/lifecycles'
@@ -432,6 +443,7 @@ export interface FileRouteTypes {
     | '/_authenticated/cluster'
     | '/_authenticated/crag-subscription'
     | '/_authenticated/database'
+    | '/_authenticated/downloads'
     | '/_authenticated/import'
     | '/_authenticated/keys'
     | '/_authenticated/lifecycles'
@@ -557,6 +569,13 @@ declare module '@tanstack/react-router' {
       path: '/database'
       fullPath: '/database'
       preLoaderRoute: typeof AuthenticatedDatabaseRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/downloads': {
+      id: '/_authenticated/downloads'
+      path: '/downloads'
+      fullPath: '/downloads'
+      preLoaderRoute: typeof AuthenticatedDownloadsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/import': {
@@ -731,6 +750,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedClusterRoute: typeof AuthenticatedClusterRoute
   AuthenticatedCragSubscriptionRoute: typeof AuthenticatedCragSubscriptionRoute
   AuthenticatedDatabaseRoute: typeof AuthenticatedDatabaseRoute
+  AuthenticatedDownloadsRoute: typeof AuthenticatedDownloadsRoute
   AuthenticatedImportRoute: typeof AuthenticatedImportRoute
   AuthenticatedKeysRoute: typeof AuthenticatedKeysRoute
   AuthenticatedLifecyclesRoute: typeof AuthenticatedLifecyclesRoute
@@ -765,6 +785,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedClusterRoute: AuthenticatedClusterRoute,
   AuthenticatedCragSubscriptionRoute: AuthenticatedCragSubscriptionRoute,
   AuthenticatedDatabaseRoute: AuthenticatedDatabaseRoute,
+  AuthenticatedDownloadsRoute: AuthenticatedDownloadsRoute,
   AuthenticatedImportRoute: AuthenticatedImportRoute,
   AuthenticatedKeysRoute: AuthenticatedKeysRoute,
   AuthenticatedLifecyclesRoute: AuthenticatedLifecyclesRoute,

@@ -8,6 +8,7 @@
 pub mod api_endpoints;
 pub mod artifacts;
 pub mod codex_catalog;
+pub mod codex_client;
 pub mod codex_cred_runtime;
 pub mod codex_video;
 pub mod inference_extra;
@@ -65,6 +66,7 @@ pub struct CpRoutesState {
     pub cooldown_revalidator: Arc<CodexCooldownRevalidator>,
     pub supplier_tags: Arc<vm2_hostports::stores::SupplierTagStore>,
     pub slots_list_cache: Option<Arc<OnceLock<Arc<vm2_panel::handlers::slots::cache::ListCache>>>>,
+    pub codex_client: Arc<codex_client::CodexClientMirror>,
 }
 
 impl CpRoutesState {
@@ -146,6 +148,7 @@ pub fn all_extra_routes() -> Vec<(Method, &'static str, MethodRouter<PanelState>
     out.extend(api_endpoints::handlers());
     out.extend(codex_catalog::handlers());
     out.extend(jev_ops::handlers());
+    out.extend(codex_client::panel_handlers());
     out.extend(other_routes::panel_handlers());
     out
 }

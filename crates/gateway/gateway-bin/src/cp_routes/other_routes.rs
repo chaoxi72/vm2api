@@ -47,6 +47,7 @@ const SKIP_PREFIXES: &[&str] = &[
     "/api",
     "/internal",
     "/admin",
+    "/downloads",
 ];
 const CONSOLE_ENTRIES: &[&str] = &["/cc", "/cc/", "/console", "/console/"];
 const BROTLI_MIN_BYTES: usize = 1024;

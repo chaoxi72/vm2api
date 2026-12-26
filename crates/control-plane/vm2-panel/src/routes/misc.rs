@@ -23,6 +23,8 @@ pub const ROUTES: &[RouteSpec] = &[
     post("/admin/vms/:id/probe").done(),
     post("/admin/vms/probe-all").done(),
     get("/api/panel/changelog").done(),
+    get("/api/panel/codex-client/status").done(),
+    post("/api/panel/codex-client/sync").done(),
     get("/api/panel/database/metrics").done(),
     // Node-only inspector sampler: answered 410 (DIFFERENCES P10-01).
     post("/api/panel/debug/cpu-profile").done(),

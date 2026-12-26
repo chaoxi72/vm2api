@@ -171,6 +171,7 @@ const MSG_EVIDENCE: &str = "只有管理员可以查看问题请求证据";
 
 const USER_EXACT_GET: &[&str] = &[
     "/api/panel/me",
+    "/api/panel/codex-client/status",
     "/api/panel/api-keys",
     "/api/panel/vms",
     "/api/panel/credentials/lifecycles",

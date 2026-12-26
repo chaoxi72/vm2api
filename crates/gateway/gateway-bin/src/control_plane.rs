@@ -371,6 +371,7 @@ pub struct ControlPlaneRuntime {
     crs_mock: bool,
     gemini_terminal: Arc<TerminalBridge>,
     web_dist: WebDistServer,
+    cp_routes_state: Arc<CpRoutesState>,
     event_bridge: parking_lot::Mutex<Option<tokio::task::JoinHandle<()>>>,
     _usage_log_bridge: crate::cp_wire::usage_log_bridge::UsageLogBridgeHandle,
     activation_tasks: parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>,
@@ -912,6 +913,9 @@ impl ControlPlaneRuntime {
             .build()
             .unwrap_or_else(|_| ReqwestClient::new());
 
+        let codex_client = Arc::new(crate::cp_routes::codex_client::CodexClientMirror::new(
+            &cfg.project_root,
+        ));
         let cp_routes_state = Arc::new(CpRoutesState {
             project_root: cfg.project_root.clone(),
             data_dir: cfg.data_dir.clone(),
@@ -936,6 +940,7 @@ impl ControlPlaneRuntime {
             cooldown_revalidator: Arc::clone(&cooldown_revalidator),
             supplier_tags: Arc::clone(&host_plane.tags),
             slots_list_cache: Some(Arc::clone(&slots_cache_slot)),
+            codex_client: Arc::clone(&codex_client),
         });
         // `buildProbeOne`'s GPT branch (panel probe, probe-all, usage-probe monitor) runs the
         // same `queryOpenaiQuota(rotate)` hop as `openai-quota/refresh`.
@@ -1250,6 +1255,23 @@ impl ControlPlaneRuntime {
             }),
         );
 
+        // Periodic Codex Windows offline client auto-sync (every 6h when enabled).
+        let cp_for_client_sync = Arc::clone(&cp_routes_state);
+        jobs.register(
+            JobSpec::leader("codex-client-auto-sync", Duration::from_secs(6 * 3600))
+                .initial_delay(Duration::from_secs(90))
+                .timeout(Duration::from_secs(900)),
+            job(move |_ctx| {
+                let cp_ref = Arc::clone(&cp_for_client_sync);
+                async move {
+                    cp_ref
+                        .codex_client
+                        .maybe_auto_sync_in_background(Arc::clone(&cp_ref));
+                    Ok(JobOutcome::Done)
+                }
+            }),
+        );
+
         // Built-in panel plugins (`plugin-openai-degraded`).
         crate::cp_wire::plugins::register_jobs(&jobs, Arc::clone(&gateway_plugins));
 
@@ -1327,6 +1349,7 @@ impl ControlPlaneRuntime {
             crs_mock,
             gemini_terminal,
             web_dist: WebDistServer::new(&cfg.project_root, public_base_url),
+            cp_routes_state,
             event_bridge: parking_lot::Mutex::new(Some(event_bridge)),
             _usage_log_bridge: usage_log_bridge,
             activation_tasks: parking_lot::Mutex::new(Vec::new()),
@@ -1444,6 +1467,23 @@ impl ControlPlaneRuntime {
         headers: &HeaderMap,
     ) -> Option<Response> {
         self.web_dist.try_serve(method, path, headers).await
+    }
+
+    pub async fn try_serve_codex_download(
+        &self,
+        method: &http::Method,
+        path: &str,
+        uri: &http::Uri,
+        headers: &HeaderMap,
+    ) -> Option<Response> {
+        crate::cp_routes::codex_client::handle_public_download(
+            &self.cp_routes_state,
+            method,
+            path,
+            uri,
+            headers,
+        )
+        .await
     }
 
     pub fn owns_extension_path(&self, path: &str) -> bool {

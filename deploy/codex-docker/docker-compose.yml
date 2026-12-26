@@ -1,0 +1,111 @@
+name: vm2api-codex
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: vm2api-codex-postgres
+    restart: unless-stopped
+    shm_size: 64mb
+    ports:
+      - "127.0.0.1:${VM2API_PG_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-vm2api}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-vm2api}
+      PGDATA: /var/lib/postgresql/data
+      TZ: ${TZ:-Asia/Shanghai}
+    command:
+      - postgres
+      - -c
+      - max_connections=60
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - effective_cache_size=256MB
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - wal_buffers=4MB
+      - -c
+      - wal_compression=lz4
+    volumes:
+      - vm2api_codex_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vm2api} -d ${POSTGRES_DB:-vm2api}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  redis:
+    image: redis:8-alpine
+    container_name: vm2api-codex-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${VM2API_REDIS_PORT:-6379}:6379"
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "64mb"
+      - --maxmemory-policy
+      - "noeviction"
+      - --requirepass
+      - "${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}"
+    volumes:
+      - vm2api_codex_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  vm2api:
+    image: ${VM2API_IMAGE:-vm2api-codex:latest}
+    container_name: vm2api-codex
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 30s
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      KIN_PROJECT_ROOT: /opt/vm2api
+      KIN_DATA_DIR: /opt/vm2api/data
+      KIN_GATEWAY_BIN: /opt/vm2api/bin/kin-gateway
+      KIN_CODEX_KERNEL_BIN: /opt/vm2api/bin/kin-codex-kernel
+      DATABASE_HOST: 127.0.0.1
+      DATABASE_PORT: ${VM2API_PG_PORT:-5432}
+      DATABASE_USER: ${POSTGRES_USER:-vm2api}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      DATABASE_DBNAME: ${POSTGRES_DB:-vm2api}
+      DATABASE_SSLMODE: disable
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: ${VM2API_REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in .env}
+      VM2API_REDIS_STATE_DISABLED: 1
+      VM2API_CODEX_CLIENT_AUTO_SYNC: ${VM2API_CODEX_CLIENT_AUTO_SYNC:-1}
+      VM2API_CODEX_CLIENT_PROXY: ${VM2API_CODEX_CLIENT_PROXY:-}
+      HOST: 0.0.0.0
+      PORT: ${PORT:-8787}
+    volumes:
+      - ./vms:/opt/vm2api/vms
+      - ./data:/opt/vm2api/data
+      - ./bin:/opt/vm2api/bin
+      - ./share:/opt/vm2api/share
+      - ./store:/opt/vm2api/store
+      - ./config:/opt/vm2api/config
+
+volumes:
+  vm2api_codex_pg_data:
+    name: vm2api_codex_pg_data
+  vm2api_codex_redis_data:
+    name: vm2api_codex_redis_data

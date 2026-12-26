@@ -82,3 +82,5 @@ patches/*
 .omp
 /dist/
 share/wrap-cli/dist/
+/share/downloads/
+deploy/codex-docker/*.tar.gz

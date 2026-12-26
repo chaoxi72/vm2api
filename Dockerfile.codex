@@ -1,0 +1,58 @@
+# Pure open-source Codex-first vm2api Docker image (no closed-source CRAG payloads, no Node at runtime).
+# Includes:
+# - kin-gateway (Rust control plane + SFQ/GCRA scheduler + Windows offline Codex client mirror)
+# - kin-codex-kernel (pure-Rust ABI 2 open-source Codex forwarding daemon with per-account isolation)
+# - web/dist (Codex-first Web Console with GPT overview, custom pools, user permissions, and Windows client download)
+ARG BUILDPLATFORM=linux/amd64
+ARG RUNTIME_IMAGE=debian:bookworm-slim
+ARG RUST_IMAGE=rust:1.98-bookworm
+
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+RUN npm install -g pnpm@10
+WORKDIR /src/web
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web/ ./
+COPY config/capacity-defaults.json /src/config/capacity-defaults.json
+RUN ./node_modules/.bin/vite build && node scripts/compress-dist.mjs
+
+FROM --platform=linux/amd64 ${RUST_IMAGE} AS rust-builder
+WORKDIR /src
+COPY Cargo.toml Cargo.lock rust-toolchain.toml mise.toml ./
+COPY crates/ ./crates/
+COPY config/capacity-defaults.json ./config/capacity-defaults.json
+COPY config/claude-code-spec.json ./config/claude-code-spec.json
+COPY migrations/ ./migrations/
+COPY config/codex-kernel-updates.json ./config/codex-kernel-updates.json
+RUN cargo build --release --locked -p gateway-bin --bin kin-gateway \
+  && cargo build --release --locked -p codex-kernel --bin kin-codex-kernel \
+  && mkdir -p /out \
+  && cp target/release/kin-gateway /out/kin-gateway \
+  && cp target/release/kin-codex-kernel /out/kin-codex-kernel
+
+FROM ${RUNTIME_IMAGE}
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl postgresql-client tzdata \
+  && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/vm2api
+COPY package.json VERSION CHANGELOG.md ./
+COPY config/ /opt/vm2api/image-config/
+COPY migrations/ /opt/vm2api/migrations/
+COPY --from=web /src/web/dist /opt/vm2api/web/dist
+COPY --from=rust-builder /out/kin-gateway /opt/vm2api/image-bin/kin-gateway
+COPY --from=rust-builder /out/kin-codex-kernel /opt/vm2api/image-bin/kin-codex-kernel
+COPY scripts/codex-docker-entrypoint.sh /usr/local/bin/vm2api-entrypoint
+RUN chmod 755 /usr/local/bin/vm2api-entrypoint /opt/vm2api/image-bin/* \
+  && cp -a /opt/vm2api/image-config /opt/vm2api/config \
+  && mkdir -p /opt/vm2api/src/lib/db/pg \
+  && ln -s /opt/vm2api/migrations /opt/vm2api/src/lib/db/pg/pg-migrations \
+  && mkdir -p /opt/vm2api/vms /opt/vm2api/data /opt/vm2api/bin /opt/vm2api/share/downloads/codex-windows /opt/vm2api/store
+ENV HOST=0.0.0.0 \
+    PORT=8787 \
+    KIN_PROJECT_ROOT=/opt/vm2api \
+    KIN_DATA_DIR=/opt/vm2api/data \
+    KIN_GATEWAY_BIN=/opt/vm2api/bin/kin-gateway \
+    KIN_CODEX_KERNEL_BIN=/opt/vm2api/bin/kin-codex-kernel \
+    VM2API_CODEX_CLIENT_AUTO_SYNC=1
+EXPOSE 8787
+ENTRYPOINT ["/usr/local/bin/vm2api-entrypoint"]

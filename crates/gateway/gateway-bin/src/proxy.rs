@@ -512,11 +512,23 @@ async fn handle_gateway_request(
     //      `web/dist`) dispatched strictly according to `RouteOwnership`
     //      (`KIN_CONTROL_PLANE` / `KIN_ROUTE_OWNER_<GROUP>`).
     if let Some(cp) = state.control_plane.as_ref() {
+        if path.starts_with("/downloads/codex/") {
+            let req_headers = req.headers().clone();
+            let req_uri = req.uri().clone();
+            if let Some(resp) = cp
+                .try_serve_codex_download(&method, &path, &req_uri, &req_headers)
+                .await
+            {
+                let _inflight = inflight;
+                return resp;
+            }
+        }
         if path == "/api/integration" || path.starts_with("/api/integration/") {
             let _inflight = inflight;
             return cp.dispatch_integration(req).await;
         }
         if cp.owns_extension_path(&path)
+            || path.starts_with("/api/panel/codex-client/")
             || state
                 .route_ownership
                 .should_serve_control_plane_http_in_rust(method.as_str(), &path)

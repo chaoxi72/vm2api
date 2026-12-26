@@ -67,11 +67,12 @@ describe('sidebar permissions', () => {
       role: 'user',
       views: ['/vm', 'keys'],
     }).flatMap((group) => group.items.map((item) => item.url))
-    expect(urls).toEqual(['/vm', '/keys'])
+    expect(urls).toEqual(['/vm', '/keys', '/downloads'])
     const adminUrls = visibleNavGroups({ role: 'admin', views: null }).flatMap(
       (group) => group.items.map((item) => item.url)
     )
     expect(adminUrls).toContain('/users')
+    expect(adminUrls).toContain('/downloads')
     expect(adminUrls).not.toContain('/keys')
   })
 })

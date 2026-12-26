@@ -79,8 +79,9 @@ type AuthenticatedPath<T = keyof FileRoutesById> =
  */
 export const ROUTE_VIEWS = {
   '/': null,
-  // 账号安全（两步验证）对任何已登录账号开放，不受角色视图限制。
+  // 账号安全（两步验证）与客户端下载对任何已登录账号开放，不受角色视图限制。
   '/account': null,
+  '/downloads': null,
   // 手机版的「待办」和「更多」。待办的数据全部来自虚拟机列表，权限跟着它走。
   '/todo': 'vm',
   '/more': null,

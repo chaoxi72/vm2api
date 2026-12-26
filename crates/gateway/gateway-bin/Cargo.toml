@@ -32,6 +32,7 @@ gateway-sanitize.workspace = true
 gateway-store.workspace = true
 gateway-translation.workspace = true
 gateway-upstream.workspace = true
+hex.workspace = true
 hmac.workspace = true
 http.workspace = true
 http-body-util.workspace = true

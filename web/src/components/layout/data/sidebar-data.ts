@@ -7,6 +7,7 @@ import {
   Download,
   KeyRound,
   LayoutDashboard,
+  MonitorDown,
   Network,
   ScrollText,
   Server,
@@ -93,17 +94,30 @@ export function visibleNavGroups(
 ): NavGroup[] {
   if (!me) return []
   const groups = navGroupsFor(normalizeMeViews(me.role, me.views))
-  // 管理员已将用户、池绑定、模型白名单与密钥统一整合到「用户与权限」，侧栏隐藏冗余的「接入与密钥」；
-  // 普通用户登录仍保留「接入与密钥」自助取 Key（/keys 路由依然可直接访问）。
-  if (me.role === 'admin') {
-    return groups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => item.url !== '/keys'),
-      }))
-      .filter((group) => group.items.length > 0)
+  if (!groups.length) return []
+  const filtered =
+    me.role === 'admin'
+      ? groups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => item.url !== '/keys'),
+          }))
+          .filter((group) => group.items.length > 0)
+      : groups.map((group) => ({ ...group, items: [...group.items] }))
+
+  // 所有已登录角色（管理员 + 内网普通用户）都展示「客户端下载」入口，便于断网电脑直接获取 Windows Codex 离线包。
+  const downloadItem = {
+    title: '客户端下载',
+    url: '/downloads',
+    icon: MonitorDown,
   }
-  return groups
+  const sysGroup = filtered.find((g) => g.title === '权限与系统')
+  if (sysGroup) {
+    sysGroup.items.push(downloadItem)
+  } else {
+    filtered.push({ title: '客户端', items: [downloadItem] })
+  }
+  return filtered
 }
 
 /**
