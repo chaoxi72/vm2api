@@ -1,0 +1,139 @@
+================================================================================
+vm2api (Codex 账号池网关) 改造变更日志 — ChangeLog.txt
+================================================================================
+日期: 2026-12-25
+分支: dev (基于 origin/dev 累计 13 次提交: ff3a570d7 .. f363f959f)
+定位: 面向团队/内网断网环境的纯开源 Codex 账号池网关（去除闭源 CRAG 依赖）
+
+--------------------------------------------------------------------------------
+一、纯开源 Rust ABI 2 Codex 转发内核（去闭源化与账号隔离）
+--------------------------------------------------------------------------------
+1. 从零实现纯开源 `kin-codex-kernel` (v0.6.0-oss) [68ca729d2]
+   - 目录: crates/codex-kernel/
+   - 实现共享守护模式（ABI 2，`--shared <config.json>`）与单槽兼容模式（ABI 1），通过 Unix Domain Socket 对接 `kin-gateway`。
+   - 原生支持 Codex `/v1/responses` 参数透传、OAuth Token 刷新与 CAS 版本校验、请求取消、健康检查与账号注册对账，彻底去除对闭源付费 CRAG 二进制的依赖。
+2. 修复真实上游 SSE 响应缺少 Content-Type 导致的 502 [07cd7ed91]
+   - 真实 `chatgpt.com/backend-api/codex/responses` 的 HTTP/2 200 响应在省略 `Content-Type` 头时，默认补全为 `text/event-stream; charset=utf-8`，消除 `upstream_decode_error`。
+3. 严格按账号隔离 HTTP/2 连接池与 CookieJar [6cc1a5738]
+   - 为每个 `account_ref` 维护独立的 `reqwest::Client`（独立 TCP/TLS/HTTP2 连接池）与独立内存 `CookieJar`（`__cf_bm` / `__oailb` / `__cflb`），避免同出口代理 IP 下多账号复用连接导致风控串号；代理变更或账号删除时自动驱逐重建。
+4. 修复账号详情页「Codex 内核：不可达」探针显示 [46673e8e0]
+   - 修改: crates/control-plane/vm2-kernelops/src/health.rs
+   - 修改: crates/control-plane/vm2-panel/src/handlers/slots/detail.rs
+   - Codex 槽位健康检查自动对齐宿主机共享 ABI 2 socket（`vms/run/codex-shared-kernel.sock`）与 token，并透出 `abi / mode / registry_state / accounts / proxy_ok`，页面正常显示「可达 · 共享守护 (ABI 2) · 已就绪」。
+
+--------------------------------------------------------------------------------
+二、高并发防护：SFQ 公平排队 + GCRA RPM + 两阶段 TPM
+--------------------------------------------------------------------------------
+1. 调度与限流引擎升级 [ff3a570d7]
+   - 新增/修改:
+     * crates/scheduler/scheduler-core/src/pool_queue.rs (SFQ 公平排队)
+     * crates/scheduler/scheduler-core/src/gcra.rs (GCRA 令牌桶平滑 RPM 限流)
+     * crates/gateway/gateway-store/src/auth/concurrency_rpm.rs (Key/用户并发与两阶段 TPM 预扣/结算)
+     * crates/gateway/gateway-bin/src/proxy/{unified_http.rs,ws_session.rs,admission.rs}
+     * docs/ARCHITECTURE_CODEX_V1.md
+   - 在高并发突刺场景下，超出单账号并发上限的请求进入内存 SFQ 队列按用户轮转公平放行，避免高频用户饿死正常用户，并防止突发流量直击上游触发官方 429。
+2. 推荐生产防护参数（3–4 人共用 1 账号、每人单窗口场景，已在 yun 生效）
+   - 单账号 `max_concurrency = 2`（含默认 1 个粘性缓存溢出位 `sticky_overflow = 1`，单号真实峰值硬上限为 3）
+   - 单账号 `max_rpm = 25`（GCRA 平滑限速，兼容 3–4 人同时 tool-call 循环并兜底防脚本刷爆）
+   - 单用户 Key `max_concurrency = 1`（单窗口；允许子代理可设 2）
+   - 全局排队 `queue_max = 50`，`queue_timeout_ms = 90000`，`queue_keepalive_delay_ms = 15000`
+
+--------------------------------------------------------------------------------
+三、灵活分池（含降智池放行）与多用户权限治理
+--------------------------------------------------------------------------------
+1. 降智账号在「降智池」中保持可用调度 [ab10df6ea]
+   - 修改: crates/scheduler/scheduler-core/src/admission.rs, engine/reserve.rs
+   - 当账号池角色为 `PoolRole::Downgrade`（降智池）时放行已标记软降智的 Codex 账号；在 `primary / standard / dedicated` 池中仍保持隔离，方便管理员自行划分普通池、VIP 独享池与降智池。
+2. 修复管理员管理其他用户 API Key 的权限与归属 Bug [20770658e, 5c307576b]
+   - 修改: crates/control-plane/vm2-panel/src/handlers/keys.rs
+   - 允许管理员会话（`AuthKind::Session` + `role=admin`）查看、修改、轮换与复制所有用户的 API Key；修复管理员 `PATCH` 其他用户 Key 时未传 `user_id` 导致误覆盖成管理员自身引发 `409 user_active_key_exists` 的问题。
+3. 修复普通用户使用共享平台号池被 `tenant_mismatch` 拦截的 Bug [afc6264e1]
+   - 修改: crates/gateway/gateway-store/src/models.rs
+   - 普通用户（`role=user`）密钥在 `permission_tier = "platform"` 时正确解析为 `__platform__` 作用域（受限于该 Key 的分组池绑定与模型白名单），同时继续严格隔离其他租户私有账号。
+
+--------------------------------------------------------------------------------
+四、Codex 优先 Web 控制台精简与无桌面导入体验
+--------------------------------------------------------------------------------
+1. 去除闭源 CRAG 与冗余多平台项，聚焦 Codex [ff3a570d7, 1a5e6f2ba]
+   - 精简侧栏、设置页、账号页「平台水位」（隐藏空 Anthropic 行）并降低缺失 Gemini 宿主机 socket 的每 10 秒 WARN 日志噪音为 DEBUG。
+2. 总览页切换为 GPT / Codex 模型视图 [ab10df6ea]
+   - 修改: web/src/features/overview/{traffic-ops.tsx,pool-quota.tsx,sla-empty-copy.test.tsx}
+   - 将原 Claude 写死的 `Opus / Sonnet / Haiku / Fable` 模型表替换为 `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6 Luna`、`GPT-5 / Codex`（同时动态保留未来新模型不丢统计），并在纯 Codex 池下隐藏 Claude 专属 `Fable 7d` 窗口。
+3. 无图形化服务器友好的「导入账号」流程 [ff3a570d7, caecde4f7, 6f87231c5]
+   - 修改: web/src/features/import/{codex-quick-import.tsx,index.tsx}
+   - 默认提供「浏览器 OAuth 两步登录」（生成授权链接 -> 本地浏览器完成登录 -> 贴回 `http://localhost:1455/auth/callback?...` 完成换票入池），兼容纯命令行 Linux 服务器部署；支持暂不配代理直连或自动选定健康外部代理。
+4. 分组池与「用户与权限」一体化配置 [ab10df6ea, 5c307576b]
+   - 新增: web/src/features/users/user-access-dialog.tsx
+   - 修改: web/src/features/users/index.tsx, web/src/features/pools/{list-page.tsx,members-tab.tsx,pool-form-dialog.tsx}, web/src/components/layout/data/sidebar-data.ts
+   - 管理员侧栏隐藏冗余「接入与密钥」（普通用户保留自助取 Key），统一在「用户与权限」直接配置用户的分组池绑定、可用模型白名单（`allowed_models`）、并发/RPM/TPM 及一键复制/轮换 Key；分池选人增加「已降智 / 正常」状态标识。
+
+--------------------------------------------------------------------------------
+五、内网断网 Windows Codex 客户端离线分发与自动更新
+--------------------------------------------------------------------------------
+1. 服务端离线镜像、自动检测同步与流式下载 [f363f959f]
+   - 新增: crates/gateway/gateway-bin/src/cp_routes/codex_client.rs
+   - 修改: crates/gateway/gateway-bin/src/{control_plane.rs,proxy.rs,cp_routes/mod.rs,cp_routes/other_routes.rs}, crates/control-plane/vm2-panel/src/{acl.rs,routes/misc.rs}
+   - 支持自动检测 GitHub `openai/codex` 最新 Release 中的 `codex-x86_64-pc-windows-msvc.exe.zip`，自动复用代理池健康代理或直连拉取并校验 SHA256 原子落盘至 `share/downloads/codex-windows/`。
+   - 支持每 6 小时自动检测同步（`VM2API_CODEX_CLIENT_AUTO_SYNC=1`）、客户端请求 `?auto_sync=1` 触发检测以及控制台手动同步。
+   - 提供免登录内网流式下载与安装端点（64KB 分块，零大内存占用）：
+     * GET/HEAD /downloads/codex/windows/latest.json
+     * GET/HEAD /downloads/codex/windows/codex-windows-x64.zip
+     * GET/HEAD /downloads/codex/windows/install.ps1（动态注入服务器地址、自动校验 SHA256、安装 codex.exe 与 PATH、写入 `check_for_update_on_startup = false` 离线 config.toml、生成 `codex-update` 升级命令）
+2. 控制台「客户端下载」页面 [f363f959f]
+   - 新增: web/src/features/downloads/index.tsx, web/src/routes/_authenticated/downloads.tsx
+   - 修改: web/src/config/nav.ts, web/src/components/layout/data/sidebar-data.ts
+   - 对管理员与普通用户统一开放，提供离线 `.zip` 直链下载、PowerShell 一键安装命令生成/复制、手动离线 `config.toml` 模板，以及管理员专属的「检测最新版 / 立即同步最新版」实时进度面板。
+
+--------------------------------------------------------------------------------
+六、纯开源 Docker 镜像与独立服务器部署包
+--------------------------------------------------------------------------------
+1. 新增纯开源打包文件 [f363f959f]
+   - Dockerfile.codex                      (源码多阶段构建：web + kin-gateway + kin-codex-kernel)
+   - scripts/codex-docker-entrypoint.sh    (精简容器入口，零 Node 运行时依赖)
+   - deploy/codex-docker/docker-compose.yml (Postgres 18 + Redis 8 + vm2api-codex:latest)
+   - deploy/codex-docker/.env.example      (部署环境变量模板)
+   - deploy/codex-docker/build-image.sh    (基于本地编译产物快速打镜像并导出离线 .tar.gz)
+   - deploy/codex-docker/README.md         (服务器一键部署与断网 Windows 接入指南)
+2. 已构建与导出产物
+   - 本地镜像: vm2api-codex:latest (550MB)
+   - 离线镜像包: deploy/codex-docker/vm2api-codex-latest.tar.gz (142MB，已加入 .gitignore)
+
+--------------------------------------------------------------------------------
+七、核心实测与压测验收记录（均在 yun 真实环境完成）
+--------------------------------------------------------------------------------
+1. 自动化单测全绿
+   - scheduler-core: 160/160 通过
+   - codex-kernel: 5/5 通过（含 60 并发流 / 6 用户 / 2 账号隔离压测，0.09s 完成，0 串台）
+   - vm2-panel (keys / acl) & vm2-kernelops (health) & gateway-store & gateway-bin (codex_client): 全部通过
+   - Web 前端: tsc -b 零报错，Vitest 28 文件 189/189 全部通过
+2. 真实交互式 Codex TUI 单人多轮编程验证
+   - 120x40 PTY 启动真实 `/home/chaoxi/.local/bin/codex`（非 exec），2 轮连续修 bug + 加功能 + 单测 6/6 全过，11/11 连续 HTTP 200。
+3. 线上 3 普通用户 10 并发（2 槽位 5 倍过载）+ 模型白名单实测
+   - 模型白名单：禁选模型 `gpt-6.3-astra` 精准返回 HTTP 400 拦截，允许模型 `gpt-6-luna` 返回 HTTP 200。
+   - 10 并发流式压测：HTTP 200 10/10，严格数据隔离 10/10，正常用户在 SFQ 队列成功反超刷屏用户。
+4. 线上 20 个真实交互式 Codex TUI 编程用户高频并发实测（2 秒突发，2 个真实 Pro 号扛 20 人）
+   - 20 个独立 120x40 PTY + 20 个独立普通用户与单窗口 Key + 20 个不同报错 Python 仓库。
+   - 修复并通过 unittest: 20/20 (100%)；跨用户隔离: 20/20 (0 串台)。
+   - 总上游请求: 119/119 全部 HTTP 200（0 次官方 429，0 次 503，双号均衡 61 / 58）。
+   - 0.5 秒实时采样峰值并发严格受控于 vm-01=3、vm-02=3（配置并发 2 + 1 粘性溢出位），其余请求全部通过 SFQ 平稳排队消化。
+5. 线上 Windows 离线客户端同步与下载实测
+   - 自动检测并 18 秒完成拉取官方 `v0.180.0` (`198.2 MB`) 与 SHA256 校验落盘；
+   - 免登录验证 `latest.json`、`install.ps1`、`HEAD/GET codex-windows-x64.zip` 全部 HTTP 200。
+
+--------------------------------------------------------------------------------
+八、Commit 索引（origin/dev..HEAD）
+--------------------------------------------------------------------------------
+- ff3a570d7 feat(codex-v1): Codex-first UI, SFQ fair queue, GCRA RPM, two-phase TPM, and proxy-less quick import
+- 68ca729d2 feat(codex-kernel): implement pure-Rust open-source ABI 2 kin-codex-kernel
+- 07cd7ed91 fix(codex-kernel): default 2xx upstream Content-Type to text/event-stream
+- 6cc1a5738 fix(codex-kernel): isolate HTTP/2 connection pool and cookies strictly per account
+- 1a5e6f2ba chore(codex-v1): hide empty Anthropic platform row and quiet missing Gemini socket warn
+- caecde4f7 feat(import): add headless browser OAuth 2-step login & 60-concurrent isolation test
+- 6f87231c5 test(import): align title assertion with headless OAuth import header
+- ab10df6ea feat(codex): allow downgrade pool routing, unified user pool/model access, and GPT overview metrics
+- 20770658e fix(panel): allow admin session to view and manage all users' API keys
+- 5c307576b fix(panel): preserve target user_id when admin patches another user's API key
+- afc6264e1 fix(gateway-store): allow platform-tier user keys to schedule shared platform pools
+- 46673e8e0 fix(panel): probe shared ABI 2 codex-kernel socket for Codex slot health
+- f363f959f feat(codex): add offline Windows Codex client mirror, console downloads page, and Docker deployment bundle
+================================================================================
