@@ -384,6 +384,22 @@ pub fn to_public_kernel_health(h: Option<&Value>) -> Value {
     if !crag.is_null() {
         o.set("crag_telemetry", crag);
     }
+    let abi = finite_number(at(h, "abi"));
+    if !abi.is_null() {
+        o.set("abi", abi);
+    }
+    if let Some(mode) = at(h, "mode").filter(|v| truthy(Some(v))) {
+        o.set("mode", mode.clone());
+    }
+    if let Some(reg) = at(h, "registry_state").filter(|v| truthy(Some(v))) {
+        o.set("registry_state", reg.clone());
+    }
+    if let Some(accounts) = at(h, "accounts").filter(|v| !v.is_null()) {
+        o.set("accounts", accounts.clone());
+    }
+    if let Some(proxy_ok) = at(h, "proxy_ok").and_then(Value::as_bool) {
+        o.set("proxy_ok", proxy_ok);
+    }
     o.set(
         "error_code",
         if reachable {
@@ -676,10 +692,22 @@ pub fn build_vm_detail(
         .filter(|v| truthy(Some(v)))
         .cloned()
         .unwrap_or(json!("rust"));
-    let rust_health = facts
-        .kernel_health
-        .as_ref()
-        .map(|h| to_public_kernel_health(Some(h)));
+    let is_codex = super::summary::is_codex_vm_val(&summary);
+    let rust_health = facts.kernel_health.as_ref().map(|h| {
+        let mut pub_h = to_public_kernel_health(Some(h));
+        if is_codex {
+            if let Value::Object(m) = &mut pub_h {
+                if !m.contains_key("proxy_ok") {
+                    let has_proxy = truthy(summary.get("proxy_id"))
+                        || truthy(summary.get("proxy_url"))
+                        || truthy(raw.pointer("/proxy/url"))
+                        || truthy(raw.get("proxy_id"));
+                    m.insert("proxy_ok".into(), Value::Bool(has_proxy));
+                }
+            }
+        }
+        pub_h
+    });
     let active_engine = if rust_health
         .as_ref()
         .is_some_and(|h| truthy(h.get("reachable")))

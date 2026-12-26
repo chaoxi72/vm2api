@@ -70,8 +70,14 @@ pub struct KernelPaths {
 }
 
 /// `rustKernelPaths(exec)` over `workerPaths(exec)`.
+///
+/// For Codex VMs running on the shared ABI 2 host daemon (`vms/run/codex-shared-kernel.sock`),
+/// when no explicit per-slot `runtime.kernel_socket` is set and the per-slot `kernel.sock` is
+/// absent while the shared daemon socket exists, resolve directly to the shared daemon paths.
 pub fn kernel_paths(exec: &KernelExec) -> KernelPaths {
     let id = exec.vm_id();
+    let explicit_socket = exec.runtime_str("kernel_socket").map(PathBuf::from);
+    let explicit_token = exec.runtime_str("worker_token_file").map(PathBuf::from);
     let run_dir = if !exec.run_root.is_empty() && !id.is_empty() {
         Some(Path::new(&exec.run_root).join(id))
     } else if let Some(d) = exec.runtime_str("worker_run_dir") {
@@ -80,14 +86,37 @@ pub fn kernel_paths(exec: &KernelExec) -> KernelPaths {
         exec.home_dir()
             .and_then(|h| h.parent().map(|p| p.join("run")))
     };
-    let socket_path = exec
-        .runtime_str("kernel_socket")
-        .map(PathBuf::from)
-        .or_else(|| run_dir.as_ref().map(|d| d.join("kernel.sock")));
-    let token_path = exec
-        .runtime_str("worker_token_file")
-        .map(PathBuf::from)
-        .or_else(|| run_dir.as_ref().map(|d| d.join("internal.token")));
+    let default_slot_socket = run_dir.as_ref().map(|d| d.join("kernel.sock"));
+    let is_codex = vm2_slot::kind::is_codex_vm(&vm2_slot::json_bridge::from_serde(&exec.vm));
+    if is_codex
+        && explicit_socket.is_none()
+        && !default_slot_socket.as_deref().is_some_and(Path::exists)
+    {
+        let shared_dir = exec.project_root.join("vms").join("run");
+        let shared_cfg = shared_dir.join("codex-shared-kernel.json");
+        let shared_tok = shared_dir.join("codex-shared-kernel.token");
+        let shared_sock = std::fs::read_to_string(&shared_cfg)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("socket_path")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+            })
+            .unwrap_or_else(|| shared_dir.join("codex-shared-kernel.sock"));
+        if shared_sock.exists() {
+            return KernelPaths {
+                run_dir: Some(shared_dir),
+                socket_path: Some(shared_sock),
+                token_path: explicit_token.or(Some(shared_tok)),
+                config_path: Some(shared_cfg),
+            };
+        }
+    }
+    let socket_path = explicit_socket.or(default_slot_socket);
+    let token_path = explicit_token.or_else(|| run_dir.as_ref().map(|d| d.join("internal.token")));
     let config_path = run_dir.as_ref().map(|d| d.join("kernel.json"));
     KernelPaths {
         run_dir,
@@ -420,5 +449,45 @@ mod tests {
         let h = rust_kernel_health(&exec, opts, 0.0).await;
         assert_eq!(h["code"], "worker_token_missing", "{h}");
         let _ = std::fs::remove_dir_all(&run);
+    }
+
+    #[tokio::test]
+    async fn codex_vm_probes_shared_abi2_daemon_socket_and_token() {
+        let root = std::env::temp_dir().join(format!("kh-codex-{}-{}", std::process::id(), line!()));
+        let shared_run = root.join("vms").join("run");
+        std::fs::create_dir_all(&shared_run).unwrap();
+        let sock = shared_run.join("codex-shared-kernel.sock");
+        let token = shared_run.join("codex-shared-kernel.token");
+        let _ = std::fs::remove_file(&sock);
+        std::fs::write(&token, "tok-shared-abi2\n").unwrap();
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).to_lowercase();
+            let body = r#"{"ok":true,"abi":2,"mode":"shared","version":"0.6.0-oss","registry_state":"ready","accounts":{"total":2,"ready":2,"failing":0}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+            req
+        });
+        let vm = json!({ "id": "vm-01", "platform": "openai", "runtime": { "kind": "host" } });
+        let exec = KernelExec::new(&root, &vm);
+        let h = rust_kernel_health(&exec, HealthOpts::default(), 0.0).await;
+        let req = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("shared codex daemon was probed")
+            .unwrap();
+        assert!(req.contains("x-kin-internal-token: tok-shared-abi2\r\n"), "{req}");
+        assert_eq!(h["ok"], true, "{h}");
+        assert_eq!(h["abi"], 2, "{h}");
+        assert_eq!(h["mode"], "shared", "{h}");
+        assert_eq!(h["version"], "0.6.0-oss", "{h}");
+        assert_eq!(h["registry_state"], "ready", "{h}");
+        assert_eq!(h["accounts"]["total"], 2, "{h}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
